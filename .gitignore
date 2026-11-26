@@ -1,0 +1,21 @@
+# Nintendo-owned data: never commit the ROM or anything extracted/derived from it
+*.sfc
+*.smc
+*.srm
+*.brr
+/assets/
+
+# Third-party checkouts and locally built tools (fetched by scripts)
+/refs/
+/.tools/
+
+# Build output
+/build/
+*.3dsx
+*.smdh
+*.elf
+.DS_Store
+
+# Screenshots/recordings of ROM output
+/scratch/
+*.mpm

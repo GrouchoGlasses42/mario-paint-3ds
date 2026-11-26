@@ -1,0 +1,363 @@
+// Desktop frontend: development, validation and lockstep verification.
+//
+//   mp [options] <rom.sfc>
+//
+// Modes
+//   (default)          hybrid: native ports + emulated CPU for the rest
+//   --reference        ROM only, no native code
+//   --validate         check every native call against the ROM routine
+//   --verify           also run a pure-ROM instance and compare every frame
+//   --disable=LIST     disable ports (hex addresses, comma separated, or "all")
+//   --only=LIST        enable only these ports
+// Input
+//   --record=FILE      record input        --replay=FILE  replay input
+// Headless
+//   --headless         no window/audio, run as fast as possible
+//   --frames=N         stop after N frames (default: end of replay, or forever)
+//   --shot=N,N,...     save screenshots at these frames  --out=DIR (default scratch)
+//   --sram=FILE        battery save file (default: <rom>.srm)
+//
+// Keys: Esc quit, F12 screenshot, Z/X/A/S/Enter/RShift/arrows/D/C = port-2 pad.
+// The mouse is captured while the window has focus; Esc releases it first.
+#include <SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "rt.h"
+#include "movie.h"
+#include "png.h"
+
+#define SCREEN_W 256
+#define SCREEN_H 224
+#define SCALE 3
+#define AUDIO_RATE 48000
+
+typedef struct Options {
+  const char* rom;
+  bool reference, validate, verify, headless;
+  const char* disable;
+  const char* only;
+  const char* record;
+  const char* replay;
+  const char* out;
+  const char* sram;
+  long frames;
+  long shots[64];
+  int numShots;
+} Options;
+
+static uint8_t* readFile(const char* path, int* size) {
+  FILE* f = fopen(path, "rb");
+  if(!f) return NULL;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  uint8_t* buf = malloc(n);
+  if(fread(buf, 1, n, f) != (size_t) n) { free(buf); fclose(f); return NULL; }
+  fclose(f);
+  *size = (int) n;
+  return buf;
+}
+
+static void usage(void) {
+  fprintf(stderr, "usage: mp [--reference|--validate|--verify] [--disable=..|--only=..] [--record=F|--replay=F]\n"
+                  "          [--headless] [--frames=N] [--shot=N,..] [--out=DIR] [--sram=F] <rom.sfc>\n");
+  exit(2);
+}
+
+static void parseArgs(int argc, char** argv, Options* o) {
+  memset(o, 0, sizeof(*o));
+  o->out = "scratch";
+  o->frames = -1;
+  for(int i = 1; i < argc; i++) {
+    const char* a = argv[i];
+#define OPT(name) (!strncmp(a, name "=", strlen(name) + 1) ? a + strlen(name) + 1 : NULL)
+    const char* v;
+    if(!strcmp(a, "--reference")) o->reference = true;
+    else if(!strcmp(a, "--validate")) o->validate = true;
+    else if(!strcmp(a, "--verify")) o->verify = true;
+    else if(!strcmp(a, "--headless")) o->headless = true;
+    else if((v = OPT("--disable"))) o->disable = v;
+    else if((v = OPT("--only"))) o->only = v;
+    else if((v = OPT("--record"))) o->record = v;
+    else if((v = OPT("--replay"))) o->replay = v;
+    else if((v = OPT("--out"))) o->out = v;
+    else if((v = OPT("--sram"))) o->sram = v;
+    else if((v = OPT("--frames"))) o->frames = strtol(v, NULL, 10);
+    else if((v = OPT("--shot"))) {
+      while(*v && o->numShots < 64) {
+        char* end;
+        o->shots[o->numShots++] = strtol(v, &end, 10);
+        v = *end ? end + 1 : end;
+      }
+    }
+    else if(a[0] == '-') usage();
+    else o->rom = a;
+#undef OPT
+  }
+  if(!o->rom) usage();
+}
+
+// 512x480 BGRX frame from LakeSnes -> 256x224 RGB.
+static void frameToRgb(const uint8_t* px, uint8_t* rgb) {
+  for(int y = 0; y < SCREEN_H; y++) {
+    const uint8_t* row = px + (16 + y * 2) * 2048;
+    for(int x = 0; x < SCREEN_W; x++) {
+      const uint8_t* p = row + x * 8;
+      uint8_t* d = rgb + (y * SCREEN_W + x) * 3;
+      d[0] = p[2]; d[1] = p[1]; d[2] = p[0];
+    }
+  }
+}
+
+static void screenshot(const Options* o, Snes* s, const char* tag, uint32_t frame) {
+  static uint8_t px[512 * 480 * 4];
+  static uint8_t rgb[SCREEN_W * SCREEN_H * 3];
+  snes_setPixels(s, px);
+  frameToRgb(px, rgb);
+  mkdir(o->out, 0755);
+  char path[512];
+  snprintf(path, sizeof(path), "%s/%s_%06u.png", o->out, tag, frame);
+  if(png_writeRgb(path, rgb, SCREEN_W, SCREEN_H)) printf("screenshot: %s\n", path);
+}
+
+static void applyInput(Snes* s, const MovieFrame* fr) {
+  input_mouseMove(s->input1, fr->dx, fr->dy);
+  input_mouseButtons(s->input1, fr->buttons & 1, fr->buttons & 2);
+  s->input2->currentState = fr->pad;
+}
+
+static int padBit(SDL_Keycode k) {
+  switch(k) {
+    case SDLK_z: return 0;       // B
+    case SDLK_a: return 1;       // Y
+    case SDLK_RSHIFT: return 2;  // Select
+    case SDLK_RETURN: return 3;  // Start
+    case SDLK_UP: return 4;
+    case SDLK_DOWN: return 5;
+    case SDLK_LEFT: return 6;
+    case SDLK_RIGHT: return 7;
+    case SDLK_x: return 8;       // A
+    case SDLK_s: return 9;       // X
+    case SDLK_d: return 10;      // L
+    case SDLK_c: return 11;      // R
+    default: return -1;
+  }
+}
+
+static void loadSram(Snes* s, const char* path) {
+  int size;
+  uint8_t* d = readFile(path, &size);
+  if(d) {
+    snes_loadBattery(s, d, size);
+    free(d);
+  }
+}
+
+static void saveSram(Snes* s, const char* path) {
+  static uint8_t buf[0x20000];
+  int size = snes_saveBattery(s, buf);
+  if(size <= 0) return;
+  FILE* f = fopen(path, "wb");
+  if(f) { fwrite(buf, 1, size, f); fclose(f); }
+}
+
+int main(int argc, char** argv) {
+  Options o;
+  parseArgs(argc, argv, &o);
+
+  int romSize;
+  uint8_t* rom = readFile(o.rom, &romSize);
+  if(!rom) { fprintf(stderr, "cannot read %s\n", o.rom); return 1; }
+
+  char sramPath[1024];
+  snprintf(sramPath, sizeof(sramPath), "%s", o.sram ? o.sram : o.rom);
+  if(!o.sram) {
+    char* dot = strrchr(sramPath, '.');
+    if(dot) *dot = 0;
+    strncat(sramPath, ".srm", sizeof(sramPath) - strlen(sramPath) - 1);
+  }
+
+  Runtime* main_ = rt_create(rom, romSize, !o.reference);
+  Runtime* ref = o.verify && !o.reference ? rt_create(rom, romSize, false) : NULL;
+  main_->validate = o.validate;
+  if(o.only) { rt_selectPorts(main_, "all", false); rt_selectPorts(main_, o.only, true); }
+  if(o.disable) rt_selectPorts(main_, o.disable, false);
+  // Only the live session uses the battery file; replays start clean so they
+  // stay reproducible.
+  if(!o.replay) {
+    loadSram(main_->snes, sramPath);
+    if(ref) loadSram(ref->snes, sramPath);
+  }
+  printf("Mario Paint: %s, %d native ports%s%s\n", o.reference ? "reference (ROM only)" : "hybrid", g_numPorts,
+         o.validate ? ", validating" : "", ref ? ", lockstep verify" : "");
+
+  Movie rec = {0}, play = {0};
+  if(o.record && !movie_openWrite(&rec, o.record)) { fprintf(stderr, "cannot write %s\n", o.record); return 1; }
+  if(o.replay && !movie_openRead(&play, o.replay)) { fprintf(stderr, "cannot read %s\n", o.replay); return 1; }
+
+  SDL_Window* win = NULL;
+  SDL_Renderer* ren = NULL;
+  SDL_Texture* tex = NULL;
+  SDL_AudioDeviceID audio = 0;
+  static uint8_t pixels[512 * 480 * 4];
+  static int16_t samples[AUDIO_RATE / 50 * 2];
+  if(!o.headless) {
+    if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    win = SDL_CreateWindow("Mario Paint (native port)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                           SCREEN_W * SCALE, SCREEN_H * SCALE, SDL_WINDOW_RESIZABLE);
+    ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    SDL_RenderSetLogicalSize(ren, SCREEN_W * SCALE, SCREEN_H * SCALE);
+    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, 512, 480);
+    SDL_AudioSpec want = {0}, have;
+    want.freq = AUDIO_RATE;
+    want.format = AUDIO_S16;
+    want.channels = 2;
+    want.samples = 1024;
+    audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if(audio) SDL_PauseAudioDevice(audio, 0);
+    SDL_SetRelativeMouseMode(SDL_TRUE);
+  }
+
+  bool running = true, captured = !o.headless;
+  int accDx = 0, accDy = 0;  // host mouse motion, in window pixels
+  uint8_t buttons = 0;
+  uint16_t pad = 0;
+  uint64_t perfFreq = SDL_GetPerformanceFrequency(), next = SDL_GetPerformanceCounter();
+  long frame = 0;
+  int verifyFailures = 0;
+  // Native code costs no emulated cycles, so multi-frame main-loop work can
+  // land a frame early or late relative to the ROM. A divergence counts only if
+  // it persists for VERIFY_PERSIST frames; shorter ones are timing and converge.
+  // Repeated short divergences are not timing either (e.g. a value toggled
+  // every frame): more than VERIFY_BURSTS of them within VERIFY_WINDOW frames
+  // also count as a failure.
+  enum { VERIFY_PERSIST = 4, VERIFY_BURSTS = 3, VERIFY_WINDOW = 120 };
+  long divergedSince = -1;
+  long bursts[VERIFY_BURSTS + 1] = {0};
+  int numBursts = 0;
+
+  while(running) {
+    if(o.frames >= 0 && frame >= o.frames) break;
+    MovieFrame fr = {0};
+    if(!o.headless) {
+      SDL_Event e;
+      bool shot = false;
+      while(SDL_PollEvent(&e)) {
+        switch(e.type) {
+          case SDL_QUIT: running = false; break;
+          case SDL_KEYDOWN:
+            if(e.key.keysym.sym == SDLK_ESCAPE) {
+              if(captured) { captured = false; SDL_SetRelativeMouseMode(SDL_FALSE); }
+              else running = false;
+            } else if(e.key.keysym.sym == SDLK_F12) shot = true;
+            else if(padBit(e.key.keysym.sym) >= 0) pad |= 1 << padBit(e.key.keysym.sym);
+            break;
+          case SDL_KEYUP:
+            if(padBit(e.key.keysym.sym) >= 0) pad &= ~(1 << padBit(e.key.keysym.sym));
+            break;
+          case SDL_MOUSEMOTION:
+            if(captured) { accDx += e.motion.xrel; accDy += e.motion.yrel; }
+            break;
+          case SDL_MOUSEBUTTONDOWN:
+            if(!captured) { captured = true; SDL_SetRelativeMouseMode(SDL_TRUE); break; }
+            if(e.button.button == SDL_BUTTON_LEFT) buttons |= 1;
+            if(e.button.button == SDL_BUTTON_RIGHT) buttons |= 2;
+            break;
+          case SDL_MOUSEBUTTONUP:
+            if(e.button.button == SDL_BUTTON_LEFT) buttons &= ~1;
+            if(e.button.button == SDL_BUTTON_RIGHT) buttons &= ~2;
+            break;
+        }
+      }
+      if(shot) screenshot(&o, main_->snes, "shot", main_->snes->frames);
+      // One SNES pixel per SCALE window pixels; keep the remainder.
+      fr.dx = accDx / SCALE; accDx -= fr.dx * SCALE;
+      fr.dy = accDy / SCALE; accDy -= fr.dy * SCALE;
+      fr.buttons = buttons;
+      fr.pad = pad;
+    }
+    if(o.replay) {
+      if(!movie_next(&play, &fr)) {
+        if(o.frames < 0) break;
+        memset(&fr, 0, sizeof(fr));
+      }
+    }
+    movie_write(&rec, &fr);
+
+    applyInput(main_->snes, &fr);
+    rt_runFrame(main_);
+    if(ref) {
+      applyInput(ref->snes, &fr);
+      rt_runFrame(ref);
+      char label[32];
+      snprintf(label, sizeof(label), "frame %ld", frame);
+      if(rt_compare(ref->snes, main_->snes, 0, label)) {
+        if(divergedSince < 0) {
+          divergedSince = frame;
+          rt_compare(ref->snes, main_->snes, 4, label);  // first differences, for diagnosis
+        }
+        if(frame - divergedSince + 1 >= VERIFY_PERSIST) {
+          verifyFailures++;
+          printf("[verify] diverged from the ROM since frame %ld:\n", divergedSince);
+          rt_compare(ref->snes, main_->snes, 16, label);
+          printf("[verify] resyncing to the reference\n");
+          rt_copyState(main_, main_->snes, ref->snes);
+          divergedSince = -1;
+        }
+      } else if(divergedSince >= 0) {
+        printf("[verify] timing difference at frames %ld-%ld, converged\n", divergedSince, frame - 1);
+        // Keep the start frames of recent bursts; escalate if too many.
+        if(numBursts == VERIFY_BURSTS + 1) {
+          memmove(bursts, bursts + 1, sizeof(long) * VERIFY_BURSTS);
+          numBursts--;
+        }
+        bursts[numBursts++] = divergedSince;
+        if(numBursts == VERIFY_BURSTS + 1 && divergedSince - bursts[0] < VERIFY_WINDOW) {
+          verifyFailures++;
+          printf("[verify] %d divergences within %ld frames: not timing (see the differences above)\n", numBursts,
+                 divergedSince - bursts[0] + 1);
+          numBursts = 0;
+        }
+        divergedSince = -1;
+      }
+    }
+    for(int i = 0; i < o.numShots; i++)
+      if(o.shots[i] == frame) screenshot(&o, main_->snes, o.reference ? "ref" : "hyb", (uint32_t) frame);
+    frame++;
+
+    if(!o.headless) {
+      snes_setPixels(main_->snes, pixels);
+      SDL_UpdateTexture(tex, NULL, pixels, 2048);
+      SDL_RenderClear(ren);
+      // Crop to the 256x224 visible area (rows 16..463 of the 480-line buffer).
+      SDL_Rect src = { 0, 16, 512, 448 };
+      SDL_RenderCopy(ren, tex, &src, NULL);
+      SDL_RenderPresent(ren);
+      if(audio) {
+        int n = AUDIO_RATE / 60;
+        snes_setSamples(main_->snes, samples, n);
+        if(SDL_GetQueuedAudioSize(audio) <= (Uint32) (n * 4 * 6)) SDL_QueueAudio(audio, samples, n * 4);
+      }
+      // Pace at the SNES NTSC rate (60.0988 Hz).
+      next += (uint64_t) (perfFreq / 60.0988);
+      uint64_t now = SDL_GetPerformanceCounter();
+      if(now < next) SDL_Delay((Uint32) ((next - now) * 1000 / perfFreq));
+      else if(now - next > perfFreq / 10) next = now;
+    }
+  }
+
+  printf("ran %ld frames\n", frame);
+  if(o.validate) rt_printStats(main_);
+  if(ref) printf("[verify] %d diverging frames\n", verifyFailures);
+  if(!o.replay) saveSram(main_->snes, sramPath);
+  movie_close(&rec);
+  movie_close(&play);
+  if(!o.headless) SDL_Quit();
+  rt_destroy(main_);
+  if(ref) rt_destroy(ref);
+  free(rom);
+  return verifyFailures ? 3 : 0;
+}
