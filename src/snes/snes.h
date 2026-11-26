@@ -66,6 +66,7 @@ void snes_free(Snes* snes);
 void snes_reset(Snes* snes, bool hard);
 void snes_handleState(Snes* snes, StateHandler* sh);
 void snes_runFrame(Snes* snes);
+void snes_catchup(Snes* snes); // run the APU up to the current time
 // used by dma, cpu
 void snes_runCycles(Snes* snes, int cycles);
 void snes_syncCycles(Snes* snes, bool start, int syncCycles);

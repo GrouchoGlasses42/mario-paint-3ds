@@ -77,28 +77,43 @@ extern const Port g_ports[];
 extern const int g_numPorts;
 
 // ---------------------------------------------------------------------------
-// Runtime instance: a Snes plus its hook table and validation state.
+// Runtime instance: a Snes plus its hook table, validation state and (for
+// instances that run native code) the game thread.
 typedef struct PortStats {
-  uint32_t calls, validated, failed;
+  uint32_t calls, validated, failed, unchecked;
   bool disabled;
 } PortStats;
 
-typedef struct Runtime {
+typedef struct Runtime Runtime;
+
+struct Runtime {
   Snes* snes;
   uint8_t* hookBits;   // 2 MB bitmap, one bit per 24-bit address
   PortStats* stats;    // parallel to g_ports
-  bool validate;       // check every native call against the ROM routine
-  int maxReports;      // detailed mismatch reports per port
+  PortStats* genStats; // parallel to g_genFuncs
+  bool validate;       // check native calls against the ROM routine
+  bool validateAll;    // every call (default: first 64 per routine, then 1 in 16)
+  int maxReports;      // detailed mismatch reports per routine
   Snes* scratch;       // validation scratch instance
-  uint8_t* stateBuf;
-  int stateBufSize;
-} Runtime;
+  int validateDepth;
+  // game thread (instances with hooks)
+  void* thread;
+  bool vblankSeen;
+  uint32_t yields;     // frames handed to the frontend
+};
+
+// The instance native code is currently running on.
+extern Runtime* g_rt;
 
 // Create an instance from a ROM image. `hooks` = false gives a pure-ROM reference.
 Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks);
 void rt_destroy(Runtime* rt);
-// Enable or disable ports by address list ("01D9E1,00815B"); "all" / "none".
+// Enable or disable hand ports by address list ("01D9E1,00815B"); "all" / "none".
 void rt_selectPorts(Runtime* rt, const char* spec, bool enable);
+// The same for generated routines (all variants at each address).
+void rt_selectGen(Runtime* rt, const char* spec, bool enable);
+// Call after changing rt->validate or selections.
+void rt_applySettings(Runtime* rt);
 void rt_printStats(Runtime* rt);
 
 // Run one frame (until the start of the next vblank), like snes_runFrame.
@@ -110,5 +125,8 @@ int rt_compare(Snes* a, Snes* b, int maxDiffs, const char* label);
 
 // Copy the full state of `src` into `dst` (same ROM).
 void rt_copyState(Runtime* rt, Snes* dst, Snes* src);
+
+// Native code helpers (also used by hand ports).
+void rt_frameCheck(void);  // at instruction boundaries: hand the frame to the frontend at vblank
 
 #endif

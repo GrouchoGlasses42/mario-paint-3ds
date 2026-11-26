@@ -228,6 +228,10 @@ static void snes_runCycle(Snes* snes) {
   }
 }
 
+void snes_catchup(Snes* snes) {
+  snes_catchupApu(snes);
+}
+
 static void snes_catchupApu(Snes* snes) {
   int catchupCycles = (int) snes->apuCatchupCycles;
   int ranCycles = apu_runCycles(snes->apu, catchupCycles);

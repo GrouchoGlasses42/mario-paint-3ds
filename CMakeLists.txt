@@ -15,13 +15,27 @@ target_compile_options(snes PRIVATE -O2 -w)
 
 # Runtime + native game code (shared with the 3DS build later).
 file(GLOB GAME_SRC src/game/*.c)
-add_library(mpgame STATIC src/runtime/rt.c src/runtime/movie.c src/runtime/png.c ${GAME_SRC})
+add_library(mpgame STATIC src/runtime/rt.c src/runtime/movie.c src/runtime/png.c src/runtime/script.c src/runtime/trace.c ${GAME_SRC})
 target_include_directories(mpgame PUBLIC src/runtime src/game)
 target_link_libraries(mpgame PUBLIC snes)
 target_compile_options(mpgame PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
+# Generated code (gen/, produced from the user's ROM by tools/gen/gen.sh).
+# Without it, the build runs hand ports + interpreter only.
+if(EXISTS ${CMAKE_SOURCE_DIR}/gen/gen_table.c)
+  file(GLOB GEN_SRC ${CMAKE_SOURCE_DIR}/gen/*.c)
+  message(STATUS "Using generated code from gen/")
+else()
+  set(GEN_SRC src/runtime/gen_empty.c)
+endif()
+add_library(mpgen STATIC ${GEN_SRC})
+target_link_libraries(mpgen PUBLIC mpgame)
+target_compile_options(mpgen PRIVATE -O1 -w)
+find_package(Threads REQUIRED)
+target_link_libraries(mpgame PUBLIC Threads::Threads)
+
 # Desktop frontend.
 find_package(SDL2 REQUIRED)
 add_executable(mp src/platform/sdl/main.c)
-target_link_libraries(mp PRIVATE mpgame SDL2::SDL2)
+target_link_libraries(mp PRIVATE mpgen mpgame SDL2::SDL2)
 target_compile_options(mp PRIVATE -Wall -Wextra -Wno-unused-parameter)

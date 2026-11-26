@@ -39,6 +39,9 @@ Cpu* cpu_init(void* mem, CpuReadHandler read, CpuWriteHandler write, CpuIdleHand
   cpu->hookBits = NULL;
   cpu->hook = NULL;
   cpu->hookCtx = NULL;
+  cpu->trace = NULL;
+  cpu->traceCtx = NULL;
+  cpu->intCount = 0;
   return cpu;
 }
 
@@ -122,6 +125,7 @@ void cpu_runOpcode(Cpu* cpu) {
     cpu_read(cpu, (cpu->k << 16) | cpu->pc);
     cpu_doInterrupt(cpu);
   } else {
+    if(cpu->trace) cpu->trace(cpu->traceCtx, cpu);
     if(cpu->hookBits) {
       uint32_t adr = (cpu->k << 16) | cpu->pc;
       if((cpu->hookBits[adr >> 3] >> (adr & 7)) & 1 && cpu->hook(cpu->hookCtx, adr)) return;
@@ -272,6 +276,7 @@ static void cpu_doInterrupt(Cpu* cpu) {
   cpu->d = false;
   cpu->k = 0;
   cpu->intWanted = false;
+  cpu->intCount++;
   if(cpu->nmiWanted) {
     cpu->nmiWanted = false;
     cpu->pc = cpu_readWord(cpu, 0xffea, 0xffeb, false);

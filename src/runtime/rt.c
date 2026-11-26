@@ -1,5 +1,7 @@
 #include "rt.h"
+#include "gen_rt.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,9 +12,12 @@
 #include "apu.h"
 
 Snes* g_snes;
+Runtime* g_rt;
+int g_cyc;
+uint8_t* g_genDirect;
 
 // Lowest address the stack is expected to reach. Bytes in [STACK_FLOOR, SP]
-// are dead stack: the ROM pushes there, native code does not.
+// are dead stack: the ROM pushes there, native code may not.
 #define STACK_FLOOR 0x1d00
 // Upper bound for one validated routine call on the reference (≈ 3 frames).
 #define VALIDATE_BUDGET (1364ull * 262 * 3)
@@ -21,18 +26,11 @@ Snes* g_snes;
 // Bus access
 
 uint8_t rt_read8(uint32_t adr) {
-  return snes_read(g_snes, adr & 0xffffff);
+  return R8(adr & 0xffffff);
 }
 
 void rt_write8(uint32_t adr, uint8_t val) {
-  adr &= 0xffffff;
-  snes_write(g_snes, adr, val);
-  if((adr & 0x40ffff) == 0x420b && val) {
-    // DMA starts on the next CPU cycle on hardware; native code continues
-    // immediately, so run the transfer now (state 1 -> 2, then transfer).
-    dma_handleDma(g_snes->dma, 8);
-    dma_handleDma(g_snes->dma, 8);
-  }
+  W8(adr & 0xffffff, val);
 }
 
 uint16_t rt_read16(uint32_t adr) {
@@ -45,22 +43,137 @@ void rt_write16(uint32_t adr, uint16_t val) {
 }
 
 void rt_idle(int masterCycles) {
-  for(int i = 0; i < masterCycles; i += 6) snes_cpuIdle(g_snes, false);
+  g_cyc += masterCycles;
+  rt_flush();
+}
+
+void rt_flush(void) {
+  Snes* s = g_snes;
+  while(g_cyc > 0) {
+    int n = g_cyc > 8 ? 8 : g_cyc;
+    dma_handleDma(s->dma, n);
+    snes_runCycles(s, n);
+    g_cyc -= n;
+  }
+  g_cyc = 0;
+}
+
+uint8_t rt_busRead(uint32_t ea) {
+  rt_flush();
+  return snes_read(g_snes, ea);
+}
+
+void rt_busWrite(uint32_t ea, uint8_t v) {
+  rt_flush();
+  snes_write(g_snes, ea, v);
+  if((ea & 0x40ffff) == 0x420b && v) {
+    // DMA starts on the next CPU cycle on hardware; native code continues
+    // immediately, so run the transfer now (state 1 -> 2, then transfer).
+    dma_handleDma(g_snes->dma, 8);
+    dma_handleDma(g_snes->dma, 8);
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Port lookup
+// Game thread: an instance running native code cannot stop at an arbitrary
+// point, so it runs on its own thread and hands control back to the frontend
+// at every vblank start (the same point snes_runFrame stops at).
 
-static int* g_portOrder; // indices into g_ports sorted by address
+typedef struct GameThread {
+  pthread_t thread;
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  int turn;  // 0 = frontend runs, 1 = game runs
+  bool quit;
+  Runtime* rt;
+} GameThread;
+
+static void yieldToFrontend(Runtime* rt) {
+  GameThread* t = rt->thread;
+  rt->yields++;
+  rt_flush();
+  snes_catchup(rt->snes);
+  pthread_mutex_lock(&t->mu);
+  t->turn = 0;
+  pthread_cond_broadcast(&t->cv);
+  while(t->turn != 1) pthread_cond_wait(&t->cv, &t->mu);
+  bool quit = t->quit;
+  pthread_mutex_unlock(&t->mu);
+  if(quit) pthread_exit(NULL);
+  g_rt = rt;
+  g_snes = rt->snes;
+}
+
+void rt_frameCheck(void) {
+  Runtime* rt = g_rt;
+  if(!rt || !rt->thread) return;
+  if(rt->snes->inVblank) {
+    if(!rt->vblankSeen) {
+      rt->vblankSeen = true;
+      yieldToFrontend(rt);
+    }
+  } else {
+    rt->vblankSeen = false;
+  }
+}
+
+static void* gameThreadMain(void* arg) {
+  GameThread* t = arg;
+  pthread_mutex_lock(&t->mu);
+  while(t->turn != 1) pthread_cond_wait(&t->cv, &t->mu);
+  pthread_mutex_unlock(&t->mu);
+  if(t->quit) return NULL;
+  g_rt = t->rt;
+  g_snes = t->rt->snes;
+  for(;;) {
+    rt_frameCheck();
+    cpu_runOpcode(g_snes->cpu);
+  }
+  return NULL;
+}
+
+void rt_runFrame(Runtime* rt) {
+  if(!rt->thread) {
+    Snes* prev = g_snes;
+    Runtime* prevRt = g_rt;
+    g_snes = rt->snes;
+    g_rt = rt;
+    snes_runFrame(rt->snes);
+    g_snes = prev;
+    g_rt = prevRt;
+    return;
+  }
+  GameThread* t = rt->thread;
+  pthread_mutex_lock(&t->mu);
+  t->turn = 1;
+  pthread_cond_broadcast(&t->cv);
+  while(t->turn != 0) pthread_cond_wait(&t->cv, &t->mu);
+  pthread_mutex_unlock(&t->mu);
+}
+
+// ---------------------------------------------------------------------------
+// Lookup tables
+
+static int* g_portOrder;  // indices into g_ports sorted by address
+static int* g_genOrder;   // indices into g_genFuncs sorted by (adr, m, x)
 
 static int cmpPort(const void* a, const void* b) {
   uint32_t x = g_ports[*(const int*) a].adr, y = g_ports[*(const int*) b].adr;
   return (x > y) - (x < y);
 }
 
-static void buildPortIndex(void) {
+static uint32_t genKey(int i) {
+  return (g_genFuncs[i].adr << 2) | (g_genFuncs[i].m << 1) | g_genFuncs[i].x;
+}
+
+static int cmpGen(const void* a, const void* b) {
+  uint32_t x = genKey(*(const int*) a), y = genKey(*(const int*) b);
+  return (x > y) - (x < y);
+}
+
+static void buildIndexes(void) {
   if(g_portOrder) return;
-  g_portOrder = malloc(sizeof(int) * (g_numPorts ? g_numPorts : 1));
+  g_portOrder = malloc(sizeof(int) * (g_numPorts + 1));
   for(int i = 0; i < g_numPorts; i++) g_portOrder[i] = i;
   qsort(g_portOrder, g_numPorts, sizeof(int), cmpPort);
   for(int i = 1; i < g_numPorts; i++) {
@@ -69,6 +182,11 @@ static void buildPortIndex(void) {
       exit(1);
     }
   }
+  g_genOrder = malloc(sizeof(int) * (g_numGenFuncs + 1));
+  for(int i = 0; i < g_numGenFuncs; i++) g_genOrder[i] = i;
+  qsort(g_genOrder, g_numGenFuncs, sizeof(int), cmpGen);
+  g_genDirect = malloc(g_numGenFuncs + 1);
+  memset(g_genDirect, 1, g_numGenFuncs + 1);
 }
 
 static int findPort(uint32_t adr) {
@@ -78,6 +196,18 @@ static int findPort(uint32_t adr) {
     uint32_t a = g_ports[g_portOrder[mid]].adr;
     if(a == adr) return g_portOrder[mid];
     if(a < adr) lo = mid + 1; else hi = mid - 1;
+  }
+  return -1;
+}
+
+int rt_genIndex(uint32_t adr, bool m, bool x) {
+  uint32_t key = (adr << 2) | (m << 1) | x;
+  int lo = 0, hi = g_numGenFuncs - 1;
+  while(lo <= hi) {
+    int mid = (lo + hi) / 2;
+    uint32_t k = genKey(g_genOrder[mid]);
+    if(k == key) return g_genOrder[mid];
+    if(k < key) lo = mid + 1; else hi = mid - 1;
   }
   return -1;
 }
@@ -94,7 +224,7 @@ static void setHookBit(Runtime* rt, uint32_t adr, bool on) {
 }
 
 // ---------------------------------------------------------------------------
-// Return emulation
+// Returns and comparison
 
 static uint8_t stackRead(Snes* s, uint16_t sp) {
   return snes_read(s, sp);
@@ -117,9 +247,6 @@ static void doReturn(Snes* s, int kind) {
   s->cpu->sp = sp;
 }
 
-// ---------------------------------------------------------------------------
-// Comparison
-
 static int compareRegs(Cpu* ref, Cpu* nat, uint8_t ignore, char* out, size_t outSize) {
   int n = 0;
   size_t len = 0;
@@ -131,6 +258,7 @@ static int compareRegs(Cpu* ref, Cpu* nat, uint8_t ignore, char* out, size_t out
   REGDIFF(ref->sp != nat->sp, " SP:%04X/%04X", ref->sp, nat->sp);
   REGDIFF(ref->dp != nat->dp, " D:%04X/%04X", ref->dp, nat->dp);
   REGDIFF(ref->db != nat->db, " DB:%02X/%02X", ref->db, nat->db);
+  REGDIFF(ref->k != nat->k || ref->pc != nat->pc, " PC:%02X%04X/%02X%04X", ref->k, ref->pc, nat->k, nat->pc);
   REGDIFF(ref->mf != nat->mf || ref->xf != nat->xf, " mx:%d%d/%d%d", ref->mf, ref->xf, nat->mf, nat->xf);
   REGDIFF(!(ignore & IGN_NZ) && (ref->n != nat->n || ref->z != nat->z), " nz:%d%d/%d%d", ref->n, ref->z, nat->n, nat->z);
   REGDIFF(!(ignore & IGN_C) && ref->c != nat->c, " c:%d/%d", ref->c, nat->c);
@@ -159,6 +287,10 @@ int rt_compare(Snes* a, Snes* b, int maxDiffs, const char* label) {
   if(a->ppu->vramPointer != b->ppu->vramPointer) DIFF("VRAM address ref=%04X got=%04X", a->ppu->vramPointer, b->ppu->vramPointer);
   for(int i = 0; i < 4; i++)
     if(a->apu->inPorts[i] != b->apu->inPorts[i]) DIFF("APU port %d ref=%02X got=%02X", i, a->apu->inPorts[i], b->apu->inPorts[i]);
+  if(a->cart->ramSize && a->cart->ramSize == b->cart->ramSize) {
+    for(uint32_t i = 0; i < a->cart->ramSize; i++)
+      if(a->cart->ram[i] != b->cart->ram[i]) DIFF("SRAM $%04X ref=%02X got=%02X", i, a->cart->ram[i], b->cart->ram[i]);
+  }
   for(int i = 0; i < 8; i++) {
     DmaChannel* x = &a->dma->channel[i];
     DmaChannel* y = &b->dma->channel[i];
@@ -168,80 +300,158 @@ int rt_compare(Snes* a, Snes* b, int maxDiffs, const char* label) {
       DIFF("DMA channel %d registers differ", i);
   }
 #undef DIFF
-  if(n > maxDiffs) printf("  %s: ... %d differences in total\n", label, n);
+  if(n > maxDiffs && maxDiffs > 0) printf("  %s: ... %d differences in total\n", label, n);
   return n;
 }
 
 // ---------------------------------------------------------------------------
-// Hook dispatch and validation
+// State snapshots (nestable: each validation level has its own buffer)
 
-static int saveState(Runtime* rt, Snes* s) {
-  int size = snes_saveState(s, NULL);
-  if(size > rt->stateBufSize) {
-    rt->stateBuf = realloc(rt->stateBuf, size);
-    rt->stateBufSize = size;
-  }
-  snes_saveState(s, rt->stateBuf);
-  return size;
+typedef struct Snapshot { uint8_t* data; int size; } Snapshot;
+
+static void snapTake(Snapshot* sn, Snes* s) {
+  sn->size = snes_saveState(s, NULL);
+  sn->data = malloc(sn->size);
+  snes_saveState(s, sn->data);
 }
 
-void rt_copyState(Runtime* rt, Snes* dst, Snes* src) {
-  int size = saveState(rt, src);
-  if(!snes_loadState(dst, rt->stateBuf, size)) {
-    fprintf(stderr, "rt: state copy failed\n");
+static void snapLoad(Snapshot* sn, Snes* s) {
+  if(!snes_loadState(s, sn->data, sn->size)) {
+    fprintf(stderr, "rt: state load failed\n");
     exit(1);
   }
 }
 
-// Run the ROM routine on the scratch instance until it returns to the caller.
-static bool runReference(Runtime* rt, const Port* p) {
-  Snes* r = rt->scratch;
-  uint16_t pc, sp;
-  uint8_t k;
-  retAddress(r, p->ret, &pc, &k, &sp);
-  uint64_t start = r->cycles;
-  while(r->cycles - start < VALIDATE_BUDGET) {
-    cpu_runOpcode(r->cpu);
-    if(r->cpu->sp == sp && r->cpu->pc == pc && r->cpu->k == k) return true;
+static void snapFree(Snapshot* sn) {
+  free(sn->data);
+  sn->data = NULL;
+}
+
+void rt_copyState(Runtime* rt, Snes* dst, Snes* src) {
+  Snapshot sn;
+  snapTake(&sn, src);
+  snapLoad(&sn, dst);
+  snapFree(&sn);
+}
+
+static bool isReturnOp(uint8_t op) {
+  return op == 0x60 || op == 0x6b || op == 0x40;  // RTS, RTL, RTI
+}
+
+// Run the interpreter on `s` until the current routine returns: a return
+// instruction leaves SP above `sp`. (Checking SP alone is not enough: some
+// routines drop their callers' arguments with TCS before the RTS.)
+static bool runUntilReturn(Snes* s, uint16_t sp, uint64_t budget, bool frameChecks) {
+  Cpu* c = s->cpu;
+  uint64_t start = s->cycles;
+  while(budget == 0 || s->cycles - start < budget) {
+    if(frameChecks) rt_frameCheck();
+    uint8_t op = snes_read(s, ((uint32_t) c->k << 16) | c->pc);
+    bool interrupt = c->intWanted;
+    cpu_runOpcode(c);
+    if(!interrupt && isReturnOp(op) && c->sp > sp) return true;
   }
   return false;
 }
 
-static bool onHook(void* ctx, uint32_t adr) {
-  Runtime* rt = ctx;
-  int idx = findPort(adr & 0x7fffff);
-  if(idx < 0 || rt->stats[idx].disabled) return false;
-  const Port* p = &g_ports[idx];
-  PortStats* st = &rt->stats[idx];
-  Snes* s = rt->snes;
-  Snes* prev = g_snes;
-  st->calls++;
+static bool runReference(Runtime* rt, uint16_t sp) {
+  return runUntilReturn(rt->scratch, sp, VALIDATE_BUDGET, false);
+}
 
-  if(!rt->validate) {
-    g_snes = s;
-    p->fn();
-    doReturn(s, p->ret);
-    g_snes = prev;
+// ---------------------------------------------------------------------------
+// Dispatch: run the native version of the routine at `adr` (hand port first,
+// then a generated variant for the current M/X state), with validation if
+// enabled. Returns false if there is no native version (or validation rolled
+// back), in which case the caller must execute it some other way.
+
+typedef struct Target {
+  const char* name;
+  PortStats* st;
+  const Port* port;   // hand port, or
+  GenFn gen;          // generated routine
+  uint8_t ignore;
+} Target;
+
+static int runTarget(Snes* s, const Target* t) {
+  if(t->port) {
+    t->port->fn();
+    doReturn(s, t->port->ret);
+    return GEN_OK;
+  }
+  return t->gen();
+}
+
+static bool dispatch(Runtime* rt, uint32_t adr, int* status) {
+  Snes* s = rt->snes;
+  Cpu* c = s->cpu;
+  Target t = {0};
+  char nameBuf[64];
+  int idx = findPort(adr & 0x7fffff);
+  if(idx >= 0 && !rt->stats[idx].disabled) {
+    t.port = &g_ports[idx];
+    t.st = &rt->stats[idx];
+    t.name = t.port->name;
+    t.ignore = t.port->ignore;
+  } else {
+    int gi = rt_genIndex(adr & 0x7fffff, c->mf, c->xf);
+    if(gi < 0 || rt->genStats[gi].disabled) return false;
+    t.gen = g_genFuncs[gi].fn;
+    t.st = &rt->genStats[gi];
+    snprintf(nameBuf, sizeof(nameBuf), "gen m%dx%d", g_genFuncs[gi].m, g_genFuncs[gi].x);
+    t.name = nameBuf;
+  }
+  t.st->calls++;
+
+  Snes* prevSnes = g_snes;
+  Runtime* prevRt = g_rt;
+  g_snes = s;
+  g_rt = rt;
+
+  bool check = rt->validate && (rt->validateAll || t.st->calls <= 64 || (t.st->calls & 15) == 0);
+  if(!check) {
+    *status = runTarget(s, &t);
+    rt_flush();
+    g_snes = prevSnes;
+    g_rt = prevRt;
     return true;
   }
 
   // Validation: snapshot, run native, run the ROM routine on the snapshot,
-  // compare. On mismatch, roll back and let the emulated CPU run the ROM
-  // routine, so the session continues on the correct path.
-  int size = saveState(rt, s);
-  if(!snes_loadState(rt->scratch, rt->stateBuf, size)) {
-    fprintf(stderr, "rt: scratch load failed\n");
-    exit(1);
-  }
-  g_snes = s;
-  p->fn();
-  doReturn(s, p->ret);
-  g_snes = prev;
+  // compare. On mismatch roll back and let the caller run the ROM routine.
+  rt_flush();
+  Snapshot sn;
+  snapTake(&sn, s);
+  uint16_t sp0 = c->sp;
+  uint32_t frame0 = s->frames;
+  uint32_t ints0 = c->intCount;
+  uint32_t yields0 = rt->yields;
+  rt->validateDepth++;
+  *status = runTarget(s, &t);
+  rt_flush();
+  rt->validateDepth--;
+  g_snes = prevSnes;
+  g_rt = prevRt;
 
-  bool returned = runReference(rt, p);
-  char label[64];
-  snprintf(label, sizeof(label), "%06X %s", p->adr, p->name);
-  bool report = (int) st->failed < rt->maxReports;
+  if(*status == GEN_BAIL || s->frames != frame0 || c->intCount != ints0 || rt->yields != yields0) {
+    // Bailed mid-routine (the interpreter continues from a consistent state),
+    // reached a frame boundary or took an interrupt: cannot compare against
+    // a reference whose timing differs.
+    t.st->unchecked++;
+    snapFree(&sn);
+    return true;
+  }
+  snapLoad(&sn, rt->scratch);
+  uint32_t refInts0 = rt->scratch->cpu->intCount;
+  bool returned = runReference(rt, sp0);
+  if(returned && rt->scratch->cpu->intCount != refInts0) {
+    // The ROM routine took an interrupt (it is slower than native code).
+    t.st->unchecked++;
+    snapFree(&sn);
+    return true;
+  }
+  char label[96];
+  snprintf(label, sizeof(label), "%06X %s", adr & 0x7fffff, t.name);
+  bool report = (int) t.st->failed < rt->maxReports;
   int diffs;
   char regs[256];
   if(!returned) {
@@ -249,29 +459,98 @@ static bool onHook(void* ctx, uint32_t adr) {
     diffs = 1;
   } else {
     diffs = rt_compare(rt->scratch, s, report ? 16 : 0, label);
-    int rd = compareRegs(rt->scratch->cpu, s->cpu, p->ignore, regs, sizeof(regs));
+    int rd = compareRegs(rt->scratch->cpu, s->cpu, t.ignore, regs, sizeof(regs));
     if(rd && report) printf("  %s: registers (ref/got):%s\n", label, regs);
     diffs += rd;
   }
   if(diffs == 0) {
-    st->validated++;
+    t.st->validated++;
+    snapFree(&sn);
     return true;
   }
-  if(report) printf("[validate] %s: MISMATCH on call %u (frame %u)\n", label, st->calls, s->frames);
-  st->failed++;
-  // Roll back to the pre-call snapshot (still in stateBuf).
-  if(!snes_loadState(s, rt->stateBuf, size)) {
-    fprintf(stderr, "rt: rollback failed\n");
-    exit(1);
-  }
+  if(report) printf("[validate] %s: MISMATCH on call %u (frame %u; native ints %u, ref ints %u, ref cycles %llu)\n",
+                    label, t.st->calls, s->frames, c->intCount - ints0, rt->scratch->cpu->intCount - refInts0,
+                    (unsigned long long) (rt->scratch->cycles));
+  t.st->failed++;
+  snapLoad(&sn, s);
+  snapFree(&sn);
   return false;
+}
+
+static bool onHook(void* ctx, uint32_t adr) {
+  int status;
+  return dispatch(ctx, adr, &status);
+}
+
+// Interpret until the current routine returns.
+static void interpretUntilReturn(uint16_t sp) {
+  runUntilReturn(g_snes, sp, 0, true);
+}
+
+int rt_jump(void) {
+  Cpu* c = g_cpu;
+  uint32_t adr = ((uint32_t) c->k << 16) | c->pc;
+  uint16_t sp = c->sp;
+  int status;
+  if(dispatch(g_rt, adr, &status)) return status;
+  interpretUntilReturn(sp);
+  return GEN_OK;
+}
+
+int rt_call(uint32_t target) {
+  Cpu* c = g_cpu;
+  c->k = target >> 16;
+  c->pc = target & 0xffff;
+  return rt_jump();
+}
+
+// Service a pending interrupt at an instruction boundary (c->pc = resume point).
+static void serviceInterrupt(void) {
+  Cpu* c = g_cpu;
+  PUSH8(c, c->k);
+  PUSH16(c, c->pc);
+  PUSH8(c, GETP(c));
+  c->i = true;
+  c->d = false;
+  c->k = 0;
+  c->intWanted = false;
+  c->intCount++;
+  if(c->nmiWanted) {
+    c->nmiWanted = false;
+    c->pc = R16L(0x00ffea);
+  } else {
+    c->pc = R16L(0x00ffee);
+  }
+  uint16_t pc = c->pc;
+  (void) pc;
+  rt_jump();  // the handler's RTI restores P, PC and the bank
+}
+
+static bool interruptPending(Cpu* c) {
+  return c->nmiWanted || (c->irqWanted && !c->i);
+}
+
+void rt_sync(void) {
+  rt_flush();
+  rt_frameCheck();
+  if(interruptPending(g_cpu)) serviceInterrupt();
+}
+
+void rt_wai(void) {
+  Cpu* c = g_cpu;
+  while(!c->nmiWanted && !c->irqWanted) {
+    g_cyc += 48;
+    rt_flush();
+    rt_frameCheck();
+  }
+  if(interruptPending(c)) serviceInterrupt();
 }
 
 // ---------------------------------------------------------------------------
 // Lifecycle
 
 Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
-  buildPortIndex();
+  buildIndexes();
   Runtime* rt = calloc(1, sizeof(Runtime));
   rt->snes = snes_init();
   if(!snes_loadRom(rt->snes, rom, romSize)) {
@@ -280,34 +559,53 @@ Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
   }
   input_setType(rt->snes->input1, INPUT_MOUSE);  // Mario Paint: mouse in port 1
   input_setType(rt->snes->input2, INPUT_JOYPAD);
-  rt->stats = calloc(g_numPorts ? g_numPorts : 1, sizeof(PortStats));
+  rt->stats = calloc(g_numPorts + 1, sizeof(PortStats));
+  rt->genStats = calloc(g_numGenFuncs + 1, sizeof(PortStats));
   rt->maxReports = 3;
   if(hooks) {
     rt->hookBits = calloc(1, 0x1000000 / 8);
     for(int i = 0; i < g_numPorts; i++) setHookBit(rt, g_ports[i].adr, true);
+    for(int i = 0; i < g_numGenFuncs; i++) setHookBit(rt, g_genFuncs[i].adr, true);
     rt->snes->cpu->hookBits = rt->hookBits;
     rt->snes->cpu->hook = onHook;
     rt->snes->cpu->hookCtx = rt;
     rt->scratch = snes_init();
     snes_loadRom(rt->scratch, rom, romSize);
+    input_setType(rt->scratch->input1, INPUT_MOUSE);
+    input_setType(rt->scratch->input2, INPUT_JOYPAD);
+    GameThread* t = calloc(1, sizeof(GameThread));
+    t->rt = rt;
+    pthread_mutex_init(&t->mu, NULL);
+    pthread_cond_init(&t->cv, NULL);
+    rt->thread = t;
+    pthread_create(&t->thread, NULL, gameThreadMain, t);
   }
   return rt;
 }
 
 void rt_destroy(Runtime* rt) {
+  if(rt->thread) {
+    GameThread* t = rt->thread;
+    pthread_mutex_lock(&t->mu);
+    t->quit = true;
+    t->turn = 1;
+    pthread_cond_broadcast(&t->cv);
+    pthread_mutex_unlock(&t->mu);
+    pthread_join(t->thread, NULL);
+    free(t);
+  }
   snes_free(rt->snes);
   if(rt->scratch) snes_free(rt->scratch);
   free(rt->hookBits);
   free(rt->stats);
-  free(rt->stateBuf);
+  free(rt->genStats);
   free(rt);
 }
 
-void rt_selectPorts(Runtime* rt, const char* spec, bool enable) {
-  if(!rt->hookBits) return;
+static void selectList(const char* spec, bool enable, int count, PortStats* stats, uint32_t (*adrOf)(int)) {
   if(!strcmp(spec, "all") || !strcmp(spec, "none")) {
     bool on = !strcmp(spec, "all") ? enable : !enable;
-    for(int i = 0; i < g_numPorts; i++) rt->stats[i].disabled = !on;
+    for(int i = 0; i < count; i++) stats[i].disabled = !on;
     return;
   }
   const char* s = spec;
@@ -315,30 +613,63 @@ void rt_selectPorts(Runtime* rt, const char* spec, bool enable) {
     char* end;
     uint32_t adr = strtoul(s, &end, 16);
     if(end == s) break;
-    int idx = findPort(adr);
-    if(idx < 0) fprintf(stderr, "ports: no port at %06X\n", adr);
-    else rt->stats[idx].disabled = !enable;
+    bool found = false;
+    for(int i = 0; i < count; i++) {
+      if(adrOf(i) == adr) { stats[i].disabled = !enable; found = true; }
+    }
+    if(!found) fprintf(stderr, "no routine at %06X\n", adr);
     s = *end ? end + 1 : end;
   }
+}
+
+static uint32_t portAdr(int i) { return g_ports[i].adr; }
+static uint32_t genAdr(int i) { return g_genFuncs[i].adr; }
+
+void rt_selectPorts(Runtime* rt, const char* spec, bool enable) {
+  if(rt->hookBits) selectList(spec, enable, g_numPorts, rt->stats, portAdr);
+}
+
+void rt_selectGen(Runtime* rt, const char* spec, bool enable) {
+  if(!rt->hookBits) return;
+  selectList(spec, enable, g_numGenFuncs, rt->genStats, genAdr);
+  rt_applySettings(rt);
+}
+
+void rt_applySettings(Runtime* rt) {
+  // Generated code calls other generated routines directly unless they are
+  // disabled or each call must be validated individually.
+  for(int i = 0; i < g_numGenFuncs; i++) g_genDirect[i] = !rt->genStats[i].disabled && !rt->validate;
 }
 
 void rt_printStats(Runtime* rt) {
   if(!rt->hookBits) return;
   int reached = 0, ok = 0;
-  printf("%-8s %-40s %10s %10s %8s\n", "addr", "port", "calls", "validated", "failed");
+  printf("%-8s %-40s %10s %10s %8s %9s\n", "addr", "port", "calls", "validated", "failed", "unchecked");
   for(int i = 0; i < g_numPorts; i++) {
     PortStats* st = &rt->stats[i];
     if(st->calls) reached++;
     if(st->calls && !st->failed) ok++;
-    printf("%06X   %-40s %10u %10u %8u%s\n", g_ports[i].adr, g_ports[i].name, st->calls, st->validated, st->failed,
-           st->disabled ? "  (disabled)" : "");
+    printf("%06X   %-40s %10u %10u %8u %9u%s\n", g_ports[i].adr, g_ports[i].name, st->calls, st->validated,
+           st->failed, st->unchecked, st->disabled ? "  (disabled)" : "");
   }
-  printf("%d ports, %d reached, %d reached without failures\n", g_numPorts, reached, ok);
-}
-
-void rt_runFrame(Runtime* rt) {
-  Snes* prev = g_snes;
-  g_snes = rt->snes;
-  snes_runFrame(rt->snes);
-  g_snes = prev;
+  printf("hand ports: %d, %d reached, %d reached without failures\n", g_numPorts, reached, ok);
+  int greached = 0, gok = 0, gfail = 0;
+  uint64_t calls = 0, validated = 0, unchecked = 0;
+  for(int i = 0; i < g_numGenFuncs; i++) {
+    PortStats* st = &rt->genStats[i];
+    calls += st->calls;
+    validated += st->validated;
+    unchecked += st->unchecked;
+    if(st->calls) greached++;
+    if(st->calls && !st->failed) gok++;
+    if(st->failed) {
+      gfail++;
+      printf("gen %06X m%dx%d: %u calls, %u validated, %u FAILED, %u unchecked\n", g_genFuncs[i].adr,
+             g_genFuncs[i].m, g_genFuncs[i].x, st->calls, st->validated, st->failed, st->unchecked);
+    }
+  }
+  printf("generated: %d variants, %d reached, %d without failures, %d with failures; "
+         "%llu calls, %llu validated, %llu unchecked\n",
+         g_numGenFuncs, greached, gok, gfail, (unsigned long long) calls, (unsigned long long) validated,
+         (unsigned long long) unchecked);
 }

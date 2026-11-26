@@ -5,16 +5,21 @@
 // Modes
 //   (default)          hybrid: native ports + emulated CPU for the rest
 //   --reference        ROM only, no native code
-//   --validate         check every native call against the ROM routine
+//   --validate         check native calls against the ROM routine (sampled after 64 calls)
+//   --validate-all     check every call
 //   --verify           also run a pure-ROM instance and compare every frame
 //   --disable=LIST     disable ports (hex addresses, comma separated, or "all")
 //   --only=LIST        enable only these ports
+//   --gen-disable=LIST / --gen-only=LIST   the same for generated routines (gen/)
 // Input
 //   --record=FILE      record input        --replay=FILE  replay input
+//   --trace=FILE       record an execution trace (merged into FILE) for tools/gen
+//   --script=FILE      scripted input (see src/runtime/script.h); ends the run when done
 // Headless
 //   --headless         no window/audio, run as fast as possible
 //   --frames=N         stop after N frames (default: end of replay, or forever)
 //   --shot=N,N,...     save screenshots at these frames  --out=DIR (default scratch)
+//   --dump=N,N,...     dump WRAM+VRAM+CGRAM+OAM to DIR/mem_<frame>.bin at these frames
 //   --sram=FILE        battery save file (default: <rom>.srm)
 //
 // Keys: Esc quit, F12 screenshot, Z/X/A/S/Enter/RShift/arrows/D/C = port-2 pad.
@@ -26,8 +31,12 @@
 #include <sys/stat.h>
 
 #include "rt.h"
+#include "gen_rt.h"
 #include "movie.h"
 #include "png.h"
+#include "script.h"
+#include "trace.h"
+#include "ppu.h"
 
 #define SCREEN_W 256
 #define SCREEN_H 224
@@ -36,16 +45,22 @@
 
 typedef struct Options {
   const char* rom;
-  bool reference, validate, verify, headless;
+  bool reference, validate, validateAll, verify, headless;
   const char* disable;
   const char* only;
+  const char* genDisable;
+  const char* genOnly;
   const char* record;
   const char* replay;
+  const char* script;
+  const char* trace;
   const char* out;
   const char* sram;
   long frames;
   long shots[64];
   int numShots;
+  long dumps[64];
+  int numDumps;
 } Options;
 
 static uint8_t* readFile(const char* path, int* size) {
@@ -77,15 +92,27 @@ static void parseArgs(int argc, char** argv, Options* o) {
     const char* v;
     if(!strcmp(a, "--reference")) o->reference = true;
     else if(!strcmp(a, "--validate")) o->validate = true;
+    else if(!strcmp(a, "--validate-all")) o->validate = o->validateAll = true;
     else if(!strcmp(a, "--verify")) o->verify = true;
     else if(!strcmp(a, "--headless")) o->headless = true;
     else if((v = OPT("--disable"))) o->disable = v;
     else if((v = OPT("--only"))) o->only = v;
+    else if((v = OPT("--gen-disable"))) o->genDisable = v;
+    else if((v = OPT("--gen-only"))) o->genOnly = v;
     else if((v = OPT("--record"))) o->record = v;
     else if((v = OPT("--replay"))) o->replay = v;
+    else if((v = OPT("--script"))) o->script = v;
+    else if((v = OPT("--trace"))) o->trace = v;
     else if((v = OPT("--out"))) o->out = v;
     else if((v = OPT("--sram"))) o->sram = v;
     else if((v = OPT("--frames"))) o->frames = strtol(v, NULL, 10);
+    else if((v = OPT("--dump"))) {
+      while(*v && o->numDumps < 64) {
+        char* end;
+        o->dumps[o->numDumps++] = strtol(v, &end, 10);
+        v = *end ? end + 1 : end;
+      }
+    }
     else if((v = OPT("--shot"))) {
       while(*v && o->numShots < 64) {
         char* end;
@@ -121,6 +148,21 @@ static void screenshot(const Options* o, Snes* s, const char* tag, uint32_t fram
   char path[512];
   snprintf(path, sizeof(path), "%s/%s_%06u.png", o->out, tag, frame);
   if(png_writeRgb(path, rgb, SCREEN_W, SCREEN_H)) printf("screenshot: %s\n", path);
+}
+
+static void dumpMemory(const Options* o, Snes* s, uint32_t frame) {
+  mkdir(o->out, 0755);
+  char path[512];
+  snprintf(path, sizeof(path), "%s/mem_%06u.bin", o->out, frame);
+  FILE* f = fopen(path, "wb");
+  if(!f) return;
+  fwrite(s->ram, 1, 0x20000, f);                 // 0x00000: WRAM
+  fwrite(s->ppu->vram, 2, 0x8000, f);            // 0x20000: VRAM (words, little endian)
+  fwrite(s->ppu->cgram, 2, 0x100, f);            // 0x30000: CGRAM
+  fwrite(s->ppu->oam, 2, 0x100, f);              // 0x30200: OAM
+  fwrite(s->ppu->highOam, 1, 0x20, f);           // 0x30400: high OAM
+  fclose(f);
+  printf("dump: %s\n", path);
 }
 
 static void applyInput(Snes* s, const MovieFrame* fr) {
@@ -183,20 +225,29 @@ int main(int argc, char** argv) {
   Runtime* main_ = rt_create(rom, romSize, !o.reference);
   Runtime* ref = o.verify && !o.reference ? rt_create(rom, romSize, false) : NULL;
   main_->validate = o.validate;
+  main_->validateAll = o.validateAll;
   if(o.only) { rt_selectPorts(main_, "all", false); rt_selectPorts(main_, o.only, true); }
   if(o.disable) rt_selectPorts(main_, o.disable, false);
+  if(o.genOnly) { rt_selectGen(main_, "all", false); rt_selectGen(main_, o.genOnly, true); }
+  if(o.genDisable) rt_selectGen(main_, o.genDisable, false);
+  rt_applySettings(main_);
   // Only the live session uses the battery file; replays start clean so they
   // stay reproducible.
-  if(!o.replay) {
+  if(!o.replay && !o.script) {
     loadSram(main_->snes, sramPath);
     if(ref) loadSram(ref->snes, sramPath);
   }
-  printf("Mario Paint: %s, %d native ports%s%s\n", o.reference ? "reference (ROM only)" : "hybrid", g_numPorts,
+  printf("Mario Paint: %s, %d hand ports, %d generated variants%s%s\n", o.reference ? "reference (ROM only)" : "hybrid",
+         g_numPorts, g_numGenFuncs,
          o.validate ? ", validating" : "", ref ? ", lockstep verify" : "");
 
   Movie rec = {0}, play = {0};
   if(o.record && !movie_openWrite(&rec, o.record)) { fprintf(stderr, "cannot write %s\n", o.record); return 1; }
   if(o.replay && !movie_openRead(&play, o.replay)) { fprintf(stderr, "cannot read %s\n", o.replay); return 1; }
+  Trace* trace = NULL;
+  if(o.trace) { trace = trace_create(o.trace); trace_attach(trace, main_->snes); }
+  Script* script = NULL;
+  if(o.script && !(script = script_load(o.script))) { fprintf(stderr, "cannot load script %s\n", o.script); return 1; }
 
   SDL_Window* win = NULL;
   SDL_Renderer* ren = NULL;
@@ -228,16 +279,11 @@ int main(int argc, char** argv) {
   uint64_t perfFreq = SDL_GetPerformanceFrequency(), next = SDL_GetPerformanceCounter();
   long frame = 0;
   int verifyFailures = 0;
-  // Native code costs no emulated cycles, so multi-frame main-loop work can
-  // land a frame early or late relative to the ROM. A divergence counts only if
-  // it persists for VERIFY_PERSIST frames; shorter ones are timing and converge.
-  // Repeated short divergences are not timing either (e.g. a value toggled
-  // every frame): more than VERIFY_BURSTS of them within VERIFY_WINDOW frames
-  // also count as a failure.
-  enum { VERIFY_PERSIST = 4, VERIFY_BURSTS = 3, VERIFY_WINDOW = 120 };
-  long divergedSince = -1;
-  long bursts[VERIFY_BURSTS + 1] = {0};
-  int numBursts = 0;
+  // Native code costs no emulated cycles, so at a frame boundary the main
+  // thread may be at a different point than on the ROM. Frames are compared
+  // only when both instances stopped at the same instruction with the same
+  // stack pointer and registers ("aligned"); then any difference is a real divergence.
+  long alignedFrames = 0, unalignedRun = 0, maxUnalignedRun = 0;
 
   while(running) {
     if(o.frames >= 0 && frame >= o.frames) break;
@@ -279,6 +325,11 @@ int main(int argc, char** argv) {
       fr.buttons = buttons;
       fr.pad = pad;
     }
+    if(script) {
+      const char* shotName;
+      if(!script_step(script, main_->snes, &fr, &shotName) && o.frames < 0) break;
+      if(shotName) screenshot(&o, main_->snes, shotName, (uint32_t) frame);
+    }
     if(o.replay) {
       if(!movie_next(&play, &fr)) {
         if(o.frames < 0) break;
@@ -292,38 +343,30 @@ int main(int argc, char** argv) {
     if(ref) {
       applyInput(ref->snes, &fr);
       rt_runFrame(ref);
-      char label[32];
-      snprintf(label, sizeof(label), "frame %ld", frame);
-      if(rt_compare(ref->snes, main_->snes, 0, label)) {
-        if(divergedSince < 0) {
-          divergedSince = frame;
-          rt_compare(ref->snes, main_->snes, 4, label);  // first differences, for diagnosis
-        }
-        if(frame - divergedSince + 1 >= VERIFY_PERSIST) {
+      Cpu* rc = ref->snes->cpu;
+      Cpu* mc = main_->snes->cpu;
+      // Same instruction, stack and registers (a loop at the same PC can be
+      // at a different iteration).
+      bool aligned = rc->k == mc->k && rc->pc == mc->pc && rc->sp == mc->sp && rc->a == mc->a &&
+                     rc->x == mc->x && rc->y == mc->y && rc->db == mc->db && rc->dp == mc->dp;
+      if(!aligned) {
+        if(++unalignedRun > maxUnalignedRun) maxUnalignedRun = unalignedRun;
+      } else {
+        unalignedRun = 0;
+        alignedFrames++;
+        char label[32];
+        snprintf(label, sizeof(label), "frame %ld", frame);
+        if(rt_compare(ref->snes, main_->snes, 0, label)) {
           verifyFailures++;
-          printf("[verify] diverged from the ROM since frame %ld:\n", divergedSince);
+          printf("[verify] frame %ld diverged from the ROM (both at %02X:%04X):\n", frame, rc->k, rc->pc);
           rt_compare(ref->snes, main_->snes, 16, label);
           printf("[verify] resyncing to the reference\n");
           rt_copyState(main_, main_->snes, ref->snes);
-          divergedSince = -1;
         }
-      } else if(divergedSince >= 0) {
-        printf("[verify] timing difference at frames %ld-%ld, converged\n", divergedSince, frame - 1);
-        // Keep the start frames of recent bursts; escalate if too many.
-        if(numBursts == VERIFY_BURSTS + 1) {
-          memmove(bursts, bursts + 1, sizeof(long) * VERIFY_BURSTS);
-          numBursts--;
-        }
-        bursts[numBursts++] = divergedSince;
-        if(numBursts == VERIFY_BURSTS + 1 && divergedSince - bursts[0] < VERIFY_WINDOW) {
-          verifyFailures++;
-          printf("[verify] %d divergences within %ld frames: not timing (see the differences above)\n", numBursts,
-                 divergedSince - bursts[0] + 1);
-          numBursts = 0;
-        }
-        divergedSince = -1;
       }
     }
+    for(int i = 0; i < o.numDumps; i++)
+      if(o.dumps[i] == frame) dumpMemory(&o, main_->snes, (uint32_t) frame);
     for(int i = 0; i < o.numShots; i++)
       if(o.shots[i] == frame) screenshot(&o, main_->snes, o.reference ? "ref" : "hyb", (uint32_t) frame);
     frame++;
@@ -350,11 +393,14 @@ int main(int argc, char** argv) {
   }
 
   printf("ran %ld frames\n", frame);
+  if(trace) { trace_save(trace); trace_free(trace); }
   if(o.validate) rt_printStats(main_);
-  if(ref) printf("[verify] %d diverging frames\n", verifyFailures);
-  if(!o.replay) saveSram(main_->snes, sramPath);
+  if(ref) printf("[verify] %ld aligned frames compared, %d diverging; longest unaligned run %ld frames\n",
+                 alignedFrames, verifyFailures, maxUnalignedRun);
+  if(!o.replay && !o.script) saveSram(main_->snes, sramPath);
   movie_close(&rec);
   movie_close(&play);
+  script_free(script);
   if(!o.headless) SDL_Quit();
   rt_destroy(main_);
   if(ref) rt_destroy(ref);

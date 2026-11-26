@@ -1,0 +1,62 @@
+# Title -> canvas, then exercise colours, drawing and every bottom-bar icon.
+wait 760
+move 92 158
+until 880
+click
+until 1750
+shot canvas
+# palette (top row, y~13) and some strokes
+move 58 13
+click
+move 60 60
+drag 120 90
+move 128 13
+click
+move 70 120
+drag 200 140
+drag 210 60
+shot strokes
+# bottom bar icons, y~210, left to right
+move 47 210
+click
+wait 30
+shot bar_047
+move 60 120
+drag 90 150
+move 62 210
+click
+wait 30
+shot bar_062
+move 77 210
+click
+wait 30
+shot bar_077
+move 92 210
+click
+wait 30
+shot bar_092
+move 112 210
+click
+wait 30
+shot bar_112
+move 133 210
+click
+wait 30
+shot bar_133
+move 157 210
+click
+wait 30
+shot bar_157
+move 174 210
+click
+wait 30
+shot bar_174
+move 192 210
+click
+wait 60
+shot bar_192
+move 212 210
+click
+wait 60
+shot bar_212
+log done

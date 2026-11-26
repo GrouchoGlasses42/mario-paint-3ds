@@ -14,6 +14,9 @@ typedef void (*CpuIdleHandler)(void* mem, bool waiting);
 // in hookBits (one bit per 24-bit address). Returns true if it handled the
 // routine (ran native code and performed the return), false to execute normally.
 typedef bool (*CpuHookHandler)(void* ctx, uint32_t adr);
+// Execution tracer: called before every opcode fetch (not for interrupts).
+struct Cpu;
+typedef void (*CpuTraceHandler)(void* ctx, struct Cpu* cpu);
 
 typedef struct Cpu Cpu;
 
@@ -50,10 +53,14 @@ struct Cpu {
   bool nmiWanted;
   bool intWanted;
   bool resetWanted;
+  uint32_t intCount; // interrupts taken (for validation)
   // native hooks (optional)
   const uint8_t* hookBits;
   CpuHookHandler hook;
   void* hookCtx;
+  // execution tracer (optional)
+  CpuTraceHandler trace;
+  void* traceCtx;
 };
 
 Cpu* cpu_init(void* mem, CpuReadHandler read, CpuWriteHandler write, CpuIdleHandler idle);

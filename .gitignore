@@ -19,3 +19,7 @@
 # Screenshots/recordings of ROM output
 /scratch/
 *.mpm
+
+# Generated from the ROM (tools/gen)
+/gen/
+__pycache__/

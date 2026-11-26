@@ -1,0 +1,11 @@
+# Boot, click the walking character on the title screen, reach the canvas.
+# It walks right along y~160 at 1 px/frame (x~82-92 at frame 875).
+wait 760
+move 92 158
+until 880
+click
+wait 300
+shot transition
+wait 400
+shot after_click
+log after click
