@@ -663,6 +663,14 @@ static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
     snapFree(&sn);
     return true;
   }
+  if(returned && memcmp(rt->scratch->apu->inPorts, s->apu->inPorts, 4) != 0) {
+    // The routine talks to the sound CPU, which runs on its own clock: what it
+    // reads back (and so what it writes) depends on timing that native code
+    // does not reproduce cycle for cycle.
+    t.st->unchecked++;
+    snapFree(&sn);
+    return true;
+  }
   char label[96];
   snprintf(label, sizeof(label), "%06X %s", (unsigned) (adr & 0x7fffff), t.name);
   bool report = (int) t.st->failed < rt->maxReports;

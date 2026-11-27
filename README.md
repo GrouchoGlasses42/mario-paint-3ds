@@ -73,8 +73,10 @@ tools/build_cia.sh "Mario Paint (Japan, USA).sfc"
 ```
 
 It checks the ROM (a 512-byte copier header is fine), builds the desktop tool,
-generates the native code from your ROM, makes the home-menu icon (the game's
-cursor) and jingle (the opening of the title music) from your ROM, builds
+generates the native code from your ROM, makes the home-menu icon (the undo
+dog; `ICON=heart tools/build_cia.sh ...` for another: heart, star, mushroom,
+flower, gameboy, dog, cat, plane, car, paintball, glove) and jingle (the
+opening of the title music) from your ROM, builds
 makerom and bannertool if needed, and produces `mariopaint.cia` (install with
 FBI) and `mariopaint.3dsx` (Homebrew Launcher). About a minute and a half. The
 files contain code and art made from your ROM: keep them for yourself.
@@ -95,10 +97,9 @@ CIA runs at 804 MHz with the L2 cache and the 124 MB memory mode.
 | | |
 |---|---|
 | Stylus | cursor and left button; draws connected strokes |
-| L / R (hold) | the other stroke style (dotted is how the original draws when the mouse moves fast) |
+| L / R (hold) | the other stroke style: dotted (spaced dots at any speed, like the original with a fast mouse) |
 | D-pad / A / B / X / Y (hold) + stylus | right button |
-| ZL | undo (the dog) |
-| ZR | eraser, or back to the last tool |
+| ZL / ZR | undo (the dog) |
 | C-stick | look around in the top-screen magnifier (touching the canvas recentres it) |
 | START | menu: resume, save slots, settings, about, save and quit |
 | B | back, in menus |

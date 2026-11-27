@@ -330,16 +330,28 @@ static struct {
   uint32_t savedHash;
 } game;
 
-// battery save -> the current slot (written safely: a power loss keeps the old file)
-static void saveSram(void) {
+// battery save -> the current slot (written safely: a power loss keeps the old
+// file). Only when it changed since the last write; returns whether it wrote.
+static bool saveSram(void) {
   static uint8_t buf[0x20000];
-  if(!game.rt) return;
+  if(!game.rt || sramHash(game.rt->snes) == game.savedHash) return false;
   int size = snes_saveBattery(game.rt->snes, buf);
-  if(size <= 0) return;
+  if(size <= 0) return false;
   char path[300];
   slot_path(path, sizeof(path), DIR_PATH, settings.slot, "srm");
-  if(store_writeSafe(path, buf, size)) game.savedHash = sramHash(game.rt->snes);
-  else logf_("could not write %s\n", path);
+  if(store_writeSafe(path, buf, size)) {
+    game.savedHash = sramHash(game.rt->snes);
+    return true;
+  }
+  logf_("could not write %s\n", path);
+  return false;
+}
+
+// settings: only written when they changed
+static Settings savedSettings;
+static void saveSettings(void) {
+  if(!memcmp(&settings, &savedSettings, sizeof(settings))) return;
+  if(settings_save(&settings, SETTINGS_PATH)) savedSettings = settings;
 }
 
 static void gameStart(int slot) {
@@ -444,6 +456,7 @@ int main(int argc, char** argv) {
   }
 
   settings_load(&settings, SETTINGS_PATH);
+  savedSettings = settings;
   slot_migrate(DIR_PATH, DIR_PATH "/mariopaint.srm");
   // both screens: RGB565, double buffered (top: interface, bottom: picture + buttons)
   gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
@@ -523,13 +536,12 @@ int main(int argc, char** argv) {
     ui_frame(&ui, game.rt, &in, cur);
     switch(ui.action) {
       case UI_ACT_QUIT: quit = true; break;
-      case UI_ACT_SETTINGS: setVolume(settings.volume); settings_save(&settings, SETTINGS_PATH); break;
+      case UI_ACT_SETTINGS: setVolume(settings.volume); saveSettings(); break;
       case UI_ACT_LOAD_SLOT:
-        saveSram();
-        if(cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+        if(saveSram() && cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
         gameStop();
         settings.slot = ui.actionSlot;
-        settings_save(&settings, SETTINGS_PATH);
+        saveSettings();
         gameStart(settings.slot);
         ui_init(&ui, &settings);  // fresh interface state for the restarted game
         ui.save = requestSave;
@@ -582,6 +594,7 @@ int main(int argc, char** argv) {
     if(debugShots && tick == 1800) ui.recordSong = true;            // and a 5-second recording
     if(debugShots && tick == 2100) { ui.recordSong = false; ui.songDone = true; }
     if(debugShots && tick == 2400) { ui.action = UI_ACT_LOAD_SLOT; ui.actionSlot = settings.slot % STORE_SLOTS + 1; }  // and a slot switch
+    if(debugShots && tick == 2700) quit = true;                                                // and quit
     if(debugShots && top && tick % 600 == 0) {
       char path[64];
       snprintf(path, sizeof(path), DIR_PATH "/shot%u_top.bmp", tick / 600);
@@ -618,13 +631,13 @@ int main(int argc, char** argv) {
       drawn = 0;
       busyTicks = 0;
       lastReport = now;
-      if(sramHash(game.rt->snes) != game.savedHash) {
-        saveSram();
-        if(cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
-      }
+      if(saveSram() && cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
     }
   }
 
+  // exit: each step is timed in the log
+  u64 tq = svcGetSystemTick();
+#define EXIT_STEP(name) do { u64 t_ = svcGetSystemTick(); logf_("exit: %s %.0f ms\n", name, (double) (t_ - tq) * 1000.0 / SYSCLOCK_ARM11); tq = t_; } while(0)
   // let saves finish (including a queued song)
   for(;;) {
     int st = __atomic_load_n(&saveJob.state, __ATOMIC_SEQ_CST);
@@ -633,15 +646,20 @@ int main(int argc, char** argv) {
     if(pendingSong.frames) { startPendingSong(&ui); continue; }
     break;
   }
-  logf_("exit\n");
-  saveSram();
-  if(cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
-  settings_save(&settings, SETTINGS_PATH);
+  EXIT_STEP("pending saves");
+  // (the APT exit hook usually saved already: these only write what changed)
+  if(saveSram() && cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+  EXIT_STEP("battery save");
+  saveSettings();
+  EXIT_STEP("settings");
   aptUnhook(&hookCookie);
   gameStop();
+  EXIT_STEP("game threads");
   audioExit();
+  EXIT_STEP("audio");
   irrstExit();
   free(romFile);
   gfxExit();
+  EXIT_STEP("graphics");
   return 0;
 }

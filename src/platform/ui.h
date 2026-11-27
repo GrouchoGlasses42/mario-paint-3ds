@@ -8,7 +8,7 @@
 // and records it) and SLOT (save slots). The rest of the strips belongs to
 // the game: touches there reach the picture edge.
 //
-// Keys: ZL = undo, ZR = eraser / back to the last tool, C-stick = look
+// Keys: ZL or ZR = undo, C-stick = look
 // around in the magnified view, START = menu (save slots, settings, about,
 // quit), B = back in menus.
 //
@@ -63,7 +63,6 @@ typedef struct Ui {
   bool dotsSticky;     // LINES/DOTS button
   bool dotted;         // stroke style this frame (button, L/R)
   int colour, prevColour;  // palette indices, -1 = unknown
-  int lastTool;        // last drawing tool, for ZR
   bool toolBar;        // the game's main tool bar is on screen
   int cursorX, cursorY;
   int panX, panY;      // C-stick offset of the magnified view

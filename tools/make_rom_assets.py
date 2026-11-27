@@ -2,14 +2,16 @@
 """Home-menu art made from YOUR ROM at build time, into res/3ds/local/
 (gitignored: it is Nintendo's art and must not be committed):
 
-  icon.png    the game's glove cursor on white (48x48)
+  icon.png    a sprite from the game on white (48x48), --icon NAME (default:
+              the undo dog; also glove, paintball, mushroom, star, flower,
+              gameboy, dog, cat, plane, car, heart)
   banner.wav  the opening of the title music (2.9 s, faded out)
   banner.png  only if res/3ds/local/logo.png (or .webp/.jpg, converted with
               sips on macOS) exists (see make_banner.py)
 
 Makefile.3ds uses these when present, else the original art in res/3ds.
 
-  tools/make_rom_assets.py <rom.sfc>      (needs build/mp, the desktop build)
+  tools/make_rom_assets.py [--icon NAME] <rom.sfc>   (needs build/mp, the desktop build)
 """
 import os, struct, subprocess, sys, tempfile, wave
 
@@ -38,35 +40,59 @@ def run(args):
     return r.stdout
 
 
-def make_icon(rom, tmp):
-    # title screen with the cursor parked over an empty white area
-    script = os.path.join(tmp, 'cursor.txt')
-    open(script, 'w').write('wait 760\nmove 200 40\nwait 20\nshot cursor\n')
-    run(['--script=' + script, '--out=' + tmp, rom])
-    shot = [f for f in os.listdir(tmp) if f.startswith('cursor_')][0]
-    w, h, rows = load(os.path.join(tmp, shot))
+# Icons: a sprite from the game, cut from a screenshot, scaled by the largest
+# whole factor that fits (sharp and centred) onto white. Choose with
+# --icon NAME (default: the undo dog).
+SCENES = {
+    # title screen, cursor parked over an empty area
+    'title': 'wait 760\nmove 200 40\nwait 20\nshot scene\n',
+    # drawing screen
+    'canvas': 'wait 760\nmove 92 158\nuntil 880\nclick\nuntil 1750\nmove 120 120\nwait 10\nshot scene\n',
+    # music composer (its note stamps along the top)
+    'composer': ('wait 760\nmove 92 158\nuntil 880\nclick\nuntil 1750\nmove 236 210\nclick\nwait 60\n'
+                 'move 103 210\nclick\nwait 180\nmove 128 120\nwait 10\nshot scene\n'),
+}
+NEAR_WHITE = lambda c: min(c) >= 240
+PINK = (255, 181, 255)
+def _stamp(i):  # composer note stamp i: 13-pixel frames every 14 pixels from x=24; inside y 9..20
+    x = 24 + 14 * i
+    return ('composer', (x + 1, 9, x + 12, 21), NEAR_WHITE)
+ICONS = {
+    'undodog': ('canvas', (205, 201, 226, 220), lambda c: c == PINK or c == (206, 82, 198)),
+    'glove': ('title', (186, 24, 236, 62), NEAR_WHITE),
+    'paintball': ('canvas', (25, 5, 37, 20), lambda c: c == (198, 198, 198) or NEAR_WHITE(c)),
+    'mushroom': _stamp(1), 'star': _stamp(3), 'flower': _stamp(4), 'gameboy': _stamp(5),
+    'dog': _stamp(6), 'cat': _stamp(7), 'plane': _stamp(11), 'car': _stamp(13), 'heart': _stamp(14),
+}
+
+
+def make_icon(rom, tmp, name):
+    scene, (x0, y0, x1, y1), background = ICONS[name]
+    script = os.path.join(tmp, scene + '.txt')
+    open(script, 'w').write(SCENES[scene])
+    out = os.path.join(tmp, scene)
+    os.makedirs(out, exist_ok=True)
+    run(['--script=' + script, '--out=' + out, rom])
+    w, h, rows = load(os.path.join(out, os.listdir(out)[0]))
     px = lambda x, y: tuple(rows[y][x * 3:x * 3 + 3])
-    white = px(230, 20)
-    x0, y0, x1, y1 = 999, 999, -1, -1
-    for y in range(24, 62):        # the glove only (the logo starts below y = 64)
-        for x in range(186, 236):
-            if px(x, y) != white:
-                x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-    if x1 < 0:
-        sys.exit('cursor not found on the title screen')
-    cw, ch = x1 - x0 + 1, y1 - y0 + 1
-    # largest size that fits 46x46 (nearest neighbour; not an integer scale, but
-    # at 1x the cursor is small on the home menu)
-    s = min(46 / cw, 46 / ch)
-    tw, th = int(cw * s), int(ch * s)
+    pts = [(x, y) for y in range(y0, y1) for x in range(x0, x1) if not background(px(x, y))]
+    if not pts:
+        sys.exit(f'icon {name}: sprite not found')
+    bx0, by0 = min(p[0] for p in pts), min(p[1] for p in pts)
+    cw, ch = max(p[0] for p in pts) - bx0 + 1, max(p[1] for p in pts) - by0 + 1
+    s = max(1, min(46 // cw, 46 // ch))
     icon = [(255, 255, 255, 255)] * (48 * 48)
-    ox, oy = (48 - tw) // 2, (48 - th) // 2
-    for y in range(th):
-        for x in range(tw):
-            r, g, b = px(x0 + int(x / s), y0 + int(y / s))
-            icon[(oy + y) * 48 + ox + x] = (r, g, b, 255)
+    ox, oy = (48 - cw * s) // 2, (48 - ch * s) // 2
+    for y in range(ch):
+        for x in range(cw):
+            c = px(bx0 + x, by0 + y)
+            if background(c):
+                continue
+            for dy in range(s):
+                for dx in range(s):
+                    icon[(oy + y * s + dy) * 48 + ox + x * s + dx] = c + (255,)
     png_rgba(os.path.join(OUT, 'icon.png'), 48, 48, icon)
-    print(f'icon.png: cursor {cw}x{ch} at {s:.2f}x')
+    print(f'icon.png: {name}, {cw}x{ch} at {s}x')
 
 
 def make_jingle(rom, tmp):
@@ -94,14 +120,21 @@ def make_jingle(rom, tmp):
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit(__doc__)
+    args = sys.argv[1:]
+    icon = 'undodog'
+    if '--icon' in args:
+        k = args.index('--icon')
+        icon = args[k + 1]
+        del args[k:k + 2]
+    if len(args) != 1 or icon not in ICONS:
+        sys.exit(__doc__ + '\nicons: ' + ', '.join(ICONS))
+    rom = args[0]
     if not os.access(MP, os.X_OK):
         sys.exit('build the desktop tool first (cmake -S . -B build && cmake --build build)')
     os.makedirs(OUT, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        make_icon(sys.argv[1], tmp)
-        make_jingle(sys.argv[1], tmp)
+        make_icon(rom, tmp, icon)
+        make_jingle(rom, tmp)
     logo = os.path.join(OUT, 'logo.png')
     if not os.path.exists(logo):
         # a .webp/.jpg logo (as the image downloads): convert it with sips (macOS)

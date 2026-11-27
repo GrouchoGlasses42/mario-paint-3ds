@@ -23,10 +23,8 @@
 #define G_GNAT_STATE2 0x0127
 #define G_PAUSE_PTR_X 0x1000C  // $7F:000C, word
 #define G_PAUSE_PTR_Y 0x1000E
-// bottom tool bar icons (y = 210)
-static const uint8_t toolIconX[9] = { 47, 63, 79, 94, 111, 160, 174, 191, 135 };
+// bottom tool bar: undo icons (y = 210)
 #define ICON_Y 210
-#define ERASER_ICON_X 191
 #define UNDO_X_MAIN 216
 #define UNDO_X_SHAPES 231
 
@@ -112,8 +110,6 @@ static void addClick(Ui* ui, int x, int y) {
 static void followGame(Ui* ui, Runtime* rt, const uint16_t* frame) {
   ui->toolBar = gameScreen(rt) == 0 && toolBarVisible(frame);
   if(gameScreen(rt) != 0 || gameEraser(rt)) return;
-  int tool = gameTool(rt);
-  if(tool <= 6) ui->lastTool = tool;
   int c = rt->snes->ram[G_COLOUR];
   if(c <= 14 && c != ui->colour) {
     if(ui->colour >= 0) ui->prevColour = ui->colour;
@@ -278,12 +274,9 @@ void ui_frame(Ui* ui, Runtime* rt, const UiInput* in, const uint16_t* frame) {
   songStep(ui, rt);
 
   // shortcuts (they click the game's own icons)
-  if((pressed & UI_KEY_ZL) && !ui->macroLen) {
+  if((pressed & (UI_KEY_ZL | UI_KEY_ZR)) && !ui->macroLen) {  // either shoulder: undo
     if(ui->toolBar) addClick(ui, UNDO_X_MAIN, ICON_Y);
     else if(gameScreen(rt) == 1) addClick(ui, UNDO_X_SHAPES, ICON_Y);
-  }
-  if((pressed & UI_KEY_ZR) && !ui->macroLen && ui->toolBar) {
-    addClick(ui, gameEraser(rt) ? toolIconX[ui->lastTool] : ERASER_ICON_X, ICON_Y);
   }
   // C-stick: look around in the magnified view
   int dz = 24;
@@ -580,7 +573,7 @@ void ui_drawTop(Ui* ui, Runtime* rt, uint16_t* fb, const uint16_t* frame, const 
   if(ui->messageFrames) drawText(fb, w, px + 10, y, ui->message, C_ACTIVE, 1);
   y = 158;
   drawText(fb, w, px + 10, y, "L/R: SWAP LINES/DOTS", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 10, y + 11, "ZL: UNDO  ZR: ERASER", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y + 11, "ZL/ZR: UNDO", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 22, "PAD/ABXY+TOUCH: RIGHT", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 33, "C-STICK: LOOK AROUND", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 44, "START: MENU", C_TEXT_OFF, 1);

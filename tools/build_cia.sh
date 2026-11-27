@@ -10,7 +10,8 @@
 # Needs: git, cmake, python3, a C/C++ compiler, make, and devkitPro with the
 # 3ds-dev package (https://devkitpro.org/wiki/Getting_Started). SDL2 is not
 # needed. Optional: res/3ds/local/logo.png for the home-menu banner (see
-# README).
+# README), and ICON=NAME for the icon (undodog, heart, star, mushroom, flower,
+# gameboy, dog, cat, plane, car, paintball, glove).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -70,7 +71,7 @@ step "Generating native code from your ROM (about a minute)"
 "$ROOT/tools/gen/gen.sh" "$ROM" | tail -2
 
 step "Home-menu art from your ROM"
-python3 -I "$ROOT/tools/make_rom_assets.py" "$ROM"
+python3 -I "$ROOT/tools/make_rom_assets.py" --icon "${ICON:-undodog}" "$ROM"
 [[ -f "$ROOT/res/3ds/local/logo.png" ]] || echo "(no res/3ds/local/logo.png: the banner keeps the original art)"
 
 step "makerom and bannertool"
