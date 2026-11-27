@@ -567,6 +567,10 @@ class Emitter:
             pre = []
             if self.is_io(i):
                 pre.append(f"c->pc = {hx(pc)};")
+                # Open bus: the last byte the CPU fetched is the operand's top
+                # byte; I/O reads return it in their undriven bits.
+                last = (i.operand >> 16) & 0xFF if md in ('abl', 'ablx') else (i.operand >> 8) & 0xFF
+                pre.append(f"g_snes->openBus = {hx(last, 2)};")
             return pre + [f"uint32_t ea = {ea};"]
 
         def wr(val, wide):

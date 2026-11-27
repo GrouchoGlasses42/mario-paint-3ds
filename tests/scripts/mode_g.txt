@@ -1,0 +1,51 @@
+# Open the mode-bar icon at x=150, then click around the screen.
+wait 760
+move 92 158
+until 880
+click
+until 1750
+move 236 210
+click
+wait 60
+move 150 210
+click
+wait 180
+shot mode_g_open
+move 128 112
+click
+wait 40
+move 60 60
+click
+wait 40
+move 200 60
+click
+wait 40
+move 60 160
+click
+wait 40
+move 200 160
+click
+wait 40
+move 128 40
+click
+wait 40
+move 128 190
+click
+wait 40
+move 30 210
+click
+wait 40
+move 100 210
+click
+wait 40
+move 180 210
+click
+wait 40
+move 230 20
+click
+wait 40
+move 20 20
+click
+wait 40
+shot mode_g_after
+wait 120
