@@ -1,13 +1,15 @@
 # Mario Paint for the New 3DS
 
+<p align="center"><img src="docs/images/title.png" width="400" alt="The title screen on the two 3DS screens: a magnified view and the tool panel on the top screen, the game picture between the side buttons on the bottom screen"></p>
+
 This is a native port of the SNES game *Mario Paint* to the New 3DS and the
 New 2DS XL. You use the stylus in place of the SNES Mouse. For the
 architecture and the status, refer to [docs/PLAN.md](docs/PLAN.md).
 
 ## The ROM
 
-This repository does not contain the ROM or data from the ROM. You must
-supply your own ROM dump:
+This repository does not contain the ROM. You must supply your own ROM
+dump:
 
 - Title: *Mario Paint (Japan, USA)*
 - CRC32: `38C9626C` (without a header; a 512-byte copier header is also

@@ -193,7 +193,9 @@ static void uiPicture(Snes* s) {
 static void uiScreenshot(const Options* o, Runtime* rt, const char* tag, uint32_t frame) {
   static uint8_t rgb[400 * 480 * 3];
   memset(rgb, 0, sizeof(rgb));
-  ui_drawTop(&g_ui, rt, g_uiTop, g_uiFrame, "STATUS LINE");
+  // MP_UI_STATUS: the top screen's status line (default: a placeholder; empty: none)
+  const char* status = getenv("MP_UI_STATUS");
+  ui_drawTop(&g_ui, rt, g_uiTop, g_uiFrame, !status ? "STATUS LINE" : *status ? status : NULL);
   memset(g_uiBottom, 0, sizeof(g_uiBottom));
   memcpy(g_uiBottom + UI_GAME_X * 240, g_uiFrame, sizeof(g_uiFrame));
   ui_drawBottom(&g_ui, rt, g_uiBottom);
@@ -496,10 +498,10 @@ int main(int argc, char** argv) {
     }
     movie_write(&rec, &fr);
 
+    if(o.ui) uiPicture(main_->snes);  // the newest picture, also for frames without input
     if(o.ui && ((fr.buttons & MOVIE_ABSOLUTE) || fr.pad || ui_paused(&g_ui))) {
       // the 3DS interface: stylus = touch with the left button (relative
       // mouse frames, e.g. a script's title-screen click, go to the game)
-      uiPicture(main_->snes);
       bool raw = fr.buttons & MOVIE_UIRAW;
       UiInput in = { 0 };
       in.touching = (fr.buttons & MOVIE_ABSOLUTE) && (fr.buttons & 1);
