@@ -50,8 +50,16 @@ def lz11_decompress(d):
     return bytes(out)
 
 
+MAX_MATCH = 2048
+
+
 def lz11_compress(src):
-    """Greedy LZ11 with a 3-byte-prefix index (window 4 KB, lengths up to 0x10110)."""
+    """Greedy LZ11 with a 3-byte-prefix index (window 4 KB, lengths up to 0x10110).
+
+    "VRAM safe": no match at distance 1. The HOME Menu's logo decompressor
+    writes 2 bytes at a time and crashed on such matches (Nintendo's own logos
+    never use them). Matches are also kept within the lengths Nintendo's logos
+    use (at most 2048 bytes)."""
     out = bytearray([0x11, len(src) & 255, len(src) >> 8 & 255, len(src) >> 16 & 255])
     heads = {}
     i, n = 0, len(src)
@@ -65,14 +73,16 @@ def lz11_compress(src):
             best_len, best_disp = 0, 0
             if i + 3 <= n:
                 for j in reversed(heads.get(src[i:i + 3], [])[-64:]):
+                    if i - j < 2:
+                        continue  # VRAM safe
                     if i - j > 0x1000:
                         break
                     k = 3
-                    while i + k < n and k < 0x10110 and src[j + k] == src[i + k]:
+                    while i + k < n and k < MAX_MATCH and src[j + k] == src[i + k]:
                         k += 1
                     if k > best_len:
                         best_len, best_disp = k, i - j
-                        if k >= 0x10110:
+                        if k >= MAX_MATCH:
                             break
             if best_len >= 3:
                 flags |= 0x80 >> b
