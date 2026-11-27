@@ -54,7 +54,10 @@ and a SAVE PHOTO button (the JPEG encoder in
 Make/Model, encoded on a low-priority thread). In the music composer
 (screen 11) it is SAVE SONG: it clicks the composer's PLAY (and STOP first if
 a song is playing), records the sound output while $0EB2 (playing) is set plus
-one second, and writes `songs/SONG_####.WAV` on the same thread. Top screen: magnified view
+one second, and writes `songs/SONG_####.WAV` and `sdmc:/Music/Mario
+Paint/SONG_####.MP3` (shine, LGPL, `src/third_party/shine`) on the same thread.
+Saves run on the system core (core 1, 50% allowance) when the renderer is on
+core 2, else at low priority on the main core. Top screen: magnified view
 around the cursor and a panel (tool, colours, stroke style, status). Game
 state used: $00AA screen (0 canvas, 1 shapes bar), $04D0 tool (0-2
 pencil/brushes, 3 Mario, 4 spray, 5 fill, 6 stamp, 7 eraser, 8 shapes), $04D1

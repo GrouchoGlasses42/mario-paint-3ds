@@ -109,8 +109,10 @@ top-screen magnification (3x/4x/6x). The button in the right strip:
   640x480 with the picture at 2x), for the 3DS Camera app's album.
 - In the music composer it becomes **SAVE SONG**: it plays the song from the
   start (pressing the game's PLAY) and records it until it ends, plus a second
-  for the last notes, as `sdmc:/3ds/mariopaint/songs/SONG_####.WAV` (32 kHz,
-  16-bit stereo). Press it again (REC/STOP) to stop early, e.g. with LOOP on.
+  for the last notes. It is saved twice: `sdmc:/3ds/mariopaint/songs/SONG_####.WAV`
+  (32 kHz, 16-bit stereo) and `sdmc:/Music/Mario Paint/SONG_####.MP3` (160 kbps,
+  for the 3DS Sound app). Press it again (REC/STOP) to stop early, e.g. with
+  LOOP on.
 
 The rest of the side strips belongs to the game, so the canvas edges are easy
 to reach.
@@ -147,4 +149,5 @@ tools/build_disasm.sh "Mario Paint (Japan, USA).sfc"   # must print OK: byte-ide
 ## Credits
 
 - Hardware layer: [LakeSnes](https://github.com/angelo-wf/LakeSnes) by angelo_wf (MIT), vendored in `src/snes`. Added: SNES Mouse, native-code hooks, a tracer hook, a scanline renderer for modes 0/1, and bulk cycle stepping.
+- MP3 encoder: [shine](https://github.com/toots/shine) (GNU LGPL v2, vendored unmodified in `src/third_party/shine` with its license). The 3DS build links it statically; its source, and the source of the rest of this port, are in this repository, so it can be rebuilt with a modified shine.
 - Reference: [Mario Paint Disassembly](https://github.com/Yoshifanatic1/Mario-Paint-Disassembly) by Yoshifanatic1 (GPL-3.0, not included).

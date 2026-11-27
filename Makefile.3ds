@@ -21,11 +21,11 @@ TARGET := mariopaint
 BUILD  := build3ds
 ARCH   := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -O2 -g -std=gnu11 -mword-relocations -ffunction-sections $(ARCH) -D__3DS__ \
-          -I$(DEVKITPRO)/libctru/include -Isrc/snes -Isrc/runtime -Isrc/game -Isrc/platform
+          -I$(DEVKITPRO)/libctru/include -Isrc/snes -Isrc/runtime -Isrc/game -Isrc/platform -Isrc/third_party/shine
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -L$(DEVKITPRO)/libctru/lib -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBS    := -lctru -lm
 
-SRC := $(wildcard src/snes/*.c) src/runtime/rt.c src/runtime/render.c $(wildcard src/game/*.c) src/platform/3ds/main.c src/platform/ui.c src/platform/jpeg.c src/platform/photo.c src/platform/wav.c
+SRC := $(wildcard src/snes/*.c) src/runtime/rt.c src/runtime/render.c $(wildcard src/game/*.c) src/platform/3ds/main.c src/platform/ui.c src/platform/jpeg.c src/platform/photo.c src/platform/wav.c src/platform/mp3.c $(wildcard src/third_party/shine/*.c)
 ifneq ($(wildcard gen/gen_table.c),)
   SRC += $(wildcard gen/*.c)
 else
@@ -36,6 +36,11 @@ OBJ := $(patsubst %.c,$(BUILD)/%.o,$(SRC))
 all: $(TARGET).3dsx
 
 $(BUILD)/src/snes/%.o: src/snes/%.c
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CC) $(CFLAGS) -w -MMD -c $< -o $@
+
+$(BUILD)/src/third_party/%.o: src/third_party/%.c
 	@mkdir -p $(dir $@)
 	@echo $<
 	@$(CC) $(CFLAGS) -w -MMD -c $< -o $@

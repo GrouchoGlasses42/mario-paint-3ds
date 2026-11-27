@@ -27,6 +27,7 @@
 #include "ui.h"
 #include "photo.h"
 #include "wav.h"
+#include "mp3.h"
 
 #define DIR_PATH "sdmc:/3ds/mariopaint"
 #define SRAM_PATH DIR_PATH "/mariopaint.srm"
@@ -216,13 +217,22 @@ static struct {
   uint16_t frame[256 * 240];
   SongRec rec;
   char name[32];
+  bool mp3ok;
+  volatile float progress;  // MP3 encoding
+  u64 started;
 } saveJob;
 
 static void saveThread(void* arg) {
   (void) arg;
   bool ok;
   if(saveJob.song) {
+    // WAV in the app folder, MP3 in sdmc:/Music for the 3DS Sound app
     ok = wav_saveSong(DIR_PATH "/songs", &saveJob.rec, AUDIO_RATE, saveJob.name, sizeof(saveJob.name));
+    int number = 0;
+    if(ok) sscanf(saveJob.name, "SONG_%d", &number);
+    mkdir("sdmc:/Music", 0777);
+    saveJob.progress = 0;
+    saveJob.mp3ok = ok && mp3_saveSong("sdmc:/Music/Mario Paint", &saveJob.rec, AUDIO_RATE, number, &saveJob.progress);
     songrec_free(&saveJob.rec);
   } else {
     ok = photo_save("sdmc:", saveJob.frame, saveJob.name, sizeof(saveJob.name));
@@ -230,10 +240,18 @@ static void saveThread(void* arg) {
   __atomic_store_n(&saveJob.state, ok ? 2 : 3, __ATOMIC_SEQ_CST);
 }
 
+static int saveCore = -2;  // core 1 (system core) when the app has time there, else the main core
+
 static void startSaveThread(void) {
+  saveJob.started = svcGetSystemTick();
   s32 prio = 0x30;
   svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-  if(!threadCreate(saveThread, NULL, 64 * 1024, prio + 8 > 0x3F ? 0x3F : prio + 8, -2, true)) {
+  Thread t = threadCreate(saveThread, NULL, 64 * 1024, prio + 8 > 0x3F ? 0x3F : prio + 8, saveCore, true);
+  if(!t && saveCore != -2) {
+    saveCore = -2;
+    t = threadCreate(saveThread, NULL, 64 * 1024, prio + 8 > 0x3F ? 0x3F : prio + 8, -2, true);
+  }
+  if(!t) {
     if(saveJob.song) songrec_free(&saveJob.rec);
     saveJob.state = 3;
   }
@@ -279,11 +297,17 @@ static void startPendingSong(Ui* ui);
 static void pollSave(Ui* ui) {
   int st = __atomic_load_n(&saveJob.state, __ATOMIC_SEQ_CST);
   if(st == 0) startPendingSong(ui);
+  if(st == 1 && saveJob.song) {
+    char msg[40];
+    snprintf(msg, sizeof(msg), "SAVING SONG %d%%", (int) (saveJob.progress * 100));
+    ui_message(ui, msg, 30);
+  }
   if(st < 2) return;
   char msg[48];
-  if(st == 2) snprintf(msg, sizeof(msg), "SAVED %s", saveJob.name);
+  if(st == 2 && saveJob.song) snprintf(msg, sizeof(msg), "SAVED %.9s %s", saveJob.name, saveJob.mp3ok ? "WAV+MP3" : "(NO MP3)");
+  else if(st == 2) snprintf(msg, sizeof(msg), "SAVED %s", saveJob.name);
   else snprintf(msg, sizeof(msg), "SAVE FAILED");
-  logf_("%s\n", msg);
+  logf_("%s (%.1f s)\n", msg, (double) (svcGetSystemTick() - saveJob.started) / SYSCLOCK_ARM11);
   ui_message(ui, msg, 240);
   ui->saving = pendingSong.frames != 0;
   saveJob.state = 0;
@@ -354,6 +378,9 @@ int main(int argc, char** argv) {
   }
   if(!render) renderWhere = "inline";
   logf_("render %s\n", renderWhere);
+  // Saves (JPEG/MP3 encoding) run on the system core when we may use it.
+  if(render && strcmp(renderWhere, "core 1") != 0 && R_SUCCEEDED(APT_SetAppCpuTimeLimit(50))) saveCore = 1;
+  logf_("saves on core %d\n", saveCore);
   clearBottom();
   logf_("generated routines %d\n", g_numGenFuncs);
   Ui ui;
