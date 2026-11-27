@@ -168,9 +168,13 @@ def main():
     lz = lz11_compress(bytes(darc))
     if lz11_decompress(lz) != bytes(darc):
         sys.exit('LZ11 round trip failed')
-    lz += b'\0' * (-len(lz) % 0x200)
+    # exactly 0x2000 bytes, like every built-in logo: the system reads a fixed
+    # 8 KB (a shorter logo section made it fail to start, "the SD card was removed")
+    if len(lz) > 0x2000:
+        sys.exit(f'the compressed logo is {len(lz)} bytes, more than 0x2000')
+    lz += b'\0' * (0x2000 - len(lz))
     open(sys.argv[2], 'wb').write(lz)
-    print(f'bootlogo.bin: {len(lz)} bytes' + ('' if len(lz) <= 0x2000 else ' (larger than the usual 8 KB)'))
+    print(f'bootlogo.bin: {len(lz)} bytes')
 
 
 if __name__ == '__main__':
