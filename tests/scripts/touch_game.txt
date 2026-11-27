@@ -1,0 +1,19 @@
+# Minigame with touch input: open it, then tap around the play area.
+wait 760
+move 92 158
+until 880
+click
+until 1750
+move 236 210
+click
+wait 60
+move 215 210
+click
+wait 400
+tap 60 80
+tap 180 80
+tap 120 140
+tap 60 180
+tap 200 180
+wait 60
+shot touch_game

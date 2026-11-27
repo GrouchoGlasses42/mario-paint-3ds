@@ -30,7 +30,7 @@
 
 #define AUDIO_RATE 32000
 #define AUDIO_BUFS 4
-#define AUDIO_FRAME 536  // samples per 3DS frame (32000 / 59.83, rounded up)
+#define AUDIO_FRAME 536  // max samples per 3DS frame (32000 / 59.83 = 534.9 on average)
 
 static uint8_t* readFile(const char* path, int* size) {
   FILE* f = fopen(path, "rb");
@@ -111,15 +111,21 @@ static void audioInit(void) {
 
 static void audioFrame(Snes* snes) {
   if(!audioOk) return;
+  // Keep about two buffers queued: produce slightly fewer samples when the
+  // queue fills up and slightly more when it drains (the SNES and the 3DS
+  // display run at slightly different rates).
+  int queued = 0, freeBuf = -1;
   for(int i = 0; i < AUDIO_BUFS; i++) {
-    if(waveBufs[i].status == NDSP_WBUF_DONE) {
-      int16_t* buf = (int16_t*) waveBufs[i].data_vaddr;
-      snes_setSamples(snes, buf, AUDIO_FRAME);
-      DSP_FlushDataCache(buf, AUDIO_FRAME * 4);
-      ndspChnWaveBufAdd(0, &waveBufs[i]);
-      return;
-    }
+    if(waveBufs[i].status == NDSP_WBUF_DONE) { if(freeBuf < 0) freeBuf = i; }
+    else queued++;
   }
+  if(freeBuf < 0) return;  // fully queued: drop this frame's audio
+  int n = queued >= 3 ? 533 : queued <= 1 ? 536 : 535;
+  int16_t* buf = (int16_t*) waveBufs[freeBuf].data_vaddr;
+  snes_setSamples(snes, buf, n);
+  waveBufs[freeBuf].nsamples = n;
+  DSP_FlushDataCache(buf, n * 4);
+  ndspChnWaveBufAdd(0, &waveBufs[freeBuf]);
 }
 
 static void audioExit(void) {

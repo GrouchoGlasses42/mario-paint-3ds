@@ -1,0 +1,21 @@
+# Music composer with touch input: open it, pick a note stamp, tap notes on the staff.
+wait 760
+move 92 158
+until 880
+click
+until 1750
+move 236 210
+click
+wait 60
+move 103 210
+click
+wait 180
+tap 30 12
+tap 70 60
+tap 90 70
+tap 110 80
+tap 130 50
+tap 30 12
+tap 150 90
+wait 30
+shot touch_music
