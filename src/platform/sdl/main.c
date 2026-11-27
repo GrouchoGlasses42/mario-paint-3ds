@@ -516,7 +516,30 @@ int main(int argc, char** argv) {
         printf("[ui] action %d slot %d (settings: dots %d zoom %d volume %d left %d fps %d)\n", g_ui.action,
                g_ui.actionSlot, g_settings.dotsDefault, g_settings.zoom, g_settings.volume, g_settings.leftHanded,
                g_settings.showFps);
-        if(g_ui.action == UI_ACT_LOAD_SLOT) g_settings.slot = g_ui.actionSlot;  // desktop: no restart
+        uint32_t crc = store_crc32(rom, romSize);
+        if(g_ui.action == UI_ACT_SAVE_STATE) {
+          int n = rt_saveState(main_, NULL);
+          uint8_t* st = malloc(n);
+          rt_saveState(main_, st);
+          mkdir(o.out, 0755);
+          bool ok = state_save(o.out, g_ui.actionSlot, st, n, crc) && slot_saveThumb(o.out, g_ui.actionSlot, g_uiFrame);
+          printf("[ui] state %d %s (%d bytes)\n", g_ui.actionSlot, ok ? "saved" : "NOT saved", n);
+          free(st);
+        } else if(g_ui.action == UI_ACT_LOAD_STATE) {
+          size_t n;
+          uint8_t* st = state_load(o.out, g_ui.actionSlot, &n, crc);
+          if(st) {
+            // a fresh runtime, as on the 3DS (native code is never mid-routine when a state is loaded)
+            rt_destroy(main_);
+            main_ = rt_create(rom, romSize, true);
+            rt_applySettings(main_);
+            g_uiRt = main_;
+            printf("[ui] state %d %s\n", g_ui.actionSlot, rt_loadState(main_, st, (int) n) ? "loaded" : "NOT loaded");
+            free(st);
+          } else {
+            printf("[ui] state %d missing or invalid\n", g_ui.actionSlot);
+          }
+        }
         g_ui.action = UI_ACT_NONE;
       }
     } else {

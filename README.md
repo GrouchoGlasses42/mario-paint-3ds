@@ -104,7 +104,7 @@ CIA runs at 804 MHz with the L2 cache and the 124 MB memory mode.
 | D-pad / A / B / X / Y (hold) + stylus | right button |
 | ZL / ZR | undo (the dog) |
 | C-stick | look around in the top-screen magnifier (touching the canvas recentres it) |
-| START | menu: resume, save slots, settings, about, save and quit |
+| START | menu: resume, save states, settings, about, save and quit |
 | B | back, in menus |
 | START + SELECT | save and quit |
 
@@ -120,29 +120,34 @@ left-handed mode):
   as `sdmc:/3ds/mariopaint/songs/SONG_####.WAV` (32 kHz, 16-bit stereo) and
   `sdmc:/Music/Mario Paint/SONG_####.MP3` (160 kbps, for the 3DS Sound app).
   Press it again (REC/STOP) to stop early, e.g. with LOOP on.
-- **SLOT**: five save slots, each a separate battery save with a thumbnail.
-  Loading one restarts the game with it (after a warning: anything not saved
-  in the game is lost).
+- **SAVE STATE**: five save-state slots, like an emulator's: SAVE stores the
+  whole game at that moment (with a thumbnail), LOAD puts you back exactly
+  there (after a confirmation). The game's own battery save stays one file.
 
 The rest of the strips belongs to the game, so the canvas edges are easy to
 reach. The top screen shows a magnified view around the cursor, the tool,
-colours, stroke style (yellow while L/R is held), zoom, slot and fps.
+colours, stroke style (yellow while L/R is held), zoom and fps.
 
 **Settings** (START > Settings, kept in `settings.ini`): default stroke style,
 zoom, volume, left/right-handed, fps line.
 
 ### Files
 
-In `sdmc:/3ds/mariopaint/`: `rom.sfc`, `slot1.srm` ... `slot5.srm` (battery
-saves, written via a temporary file so a power loss never corrupts them, and
-on sleep/HOME/exit), `slotN.thm` (thumbnails), `settings.ini`, `songs/`, and
-`log.txt` (startup steps, then fps once per second: include it when reporting
-a problem). An older `mariopaint.srm` becomes slot 1.
+In `sdmc:/3ds/mariopaint/`: `rom.sfc`, `mariopaint.srm` (the battery save,
+written via a temporary file so a power loss never corrupts it, only when it
+changed, and on sleep/HOME/exit), `slot1.state` ... `slot5.state` and
+`slotN.thm` (save states and their thumbnails; a state records the ROM's
+CRC32, so one from another ROM or build format is refused), `settings.ini`,
+`songs/`, and `log.txt` (startup steps, fps once per second, exit timings:
+include it when reporting a problem). Version 1.0's battery-save slots
+(`slotN.srm`): the one in use becomes `mariopaint.srm`; the files are left
+in place.
 
 A build with generated code only starts with the ROM it was generated from
 (its CRC32 is recorded in `gen/`). With `debug-shots` present in that folder,
 both screens are saved as BMP files every 10 seconds, and a photo, a 5-second
-recording and a slot switch are done automatically (emulator testing).
+recording, a save state (slot 5) and its loading, and a quit are done
+automatically (emulator testing).
 
 ### Building by hand
 

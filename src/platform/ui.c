@@ -174,12 +174,15 @@ static void songStep(Ui* ui, Runtime* rt) {
 #define M_H 28
 #define M_Y0 40
 #define M_STEP 34
-static const char* menuItems[5] = { "RESUME", "SAVE SLOTS", "SETTINGS", "ABOUT", "SAVE AND QUIT" };
+static const char* menuItems[5] = { "RESUME", "SAVE STATES", "SETTINGS", "ABOUT", "SAVE AND QUIT" };
 #define SET_Y0 40
 #define SET_STEP 28
 #define SET_ROWS 5
 #define SLOT_Y0 30
 #define SLOT_STEP 39
+#define SLOT_SAVE_X 196  // SAVE / LOAD buttons in each row
+#define SLOT_LOAD_X 240
+#define SLOT_BTN_W 40
 #define OK_Y 196
 
 static bool inRect(int x, int y, int rx, int ry, int rw, int rh) { return x >= rx && x < rx + rw && y >= ry && y < ry + rh; }
@@ -220,13 +223,19 @@ static void modalTouch(Ui* ui, int x, int y) {
     case UI_MODAL_SLOTS:
       if(inRect(x, y, 230, 10, 54, 16)) { ui->modal = UI_MODAL_NONE; break; }  // CLOSE
       for(int i = 0; i < STORE_SLOTS; i++) {
-        if(!inRect(x, y, 36, SLOT_Y0 + i * SLOT_STEP, 248, SLOT_STEP - 2)) continue;
-        if(i + 1 == ui->settings->slot) ui->modal = UI_MODAL_NONE;  // already in use
-        else { ui->confirmSlot = i + 1; ui->modal = UI_MODAL_CONFIRM; }
+        int ry = SLOT_Y0 + i * SLOT_STEP + 6;
+        if(inRect(x, y, SLOT_SAVE_X, ry, SLOT_BTN_W, 24)) {  // save now (overwrites)
+          ui->modal = UI_MODAL_NONE;
+          ui->action = UI_ACT_SAVE_STATE;
+          ui->actionSlot = i + 1;
+        } else if(inRect(x, y, SLOT_LOAD_X, ry, SLOT_BTN_W, 24) && ui->slots[i].used) {
+          ui->confirmSlot = i + 1;
+          ui->modal = UI_MODAL_CONFIRM;
+        }
       }
       break;
     case UI_MODAL_CONFIRM:
-      if(inRect(x, y, 64, 160, 88, 28)) { ui->modal = UI_MODAL_NONE; ui->action = UI_ACT_LOAD_SLOT; ui->actionSlot = ui->confirmSlot; }
+      if(inRect(x, y, 64, 160, 88, 28)) { ui->modal = UI_MODAL_NONE; ui->action = UI_ACT_LOAD_STATE; ui->actionSlot = ui->confirmSlot; }
       else if(inRect(x, y, 168, 160, 88, 28)) ui->modal = UI_MODAL_SLOTS;
       break;
     case UI_MODAL_SETTINGS:
@@ -433,10 +442,8 @@ static void drawFileStrip(Ui* ui, Runtime* rt, uint16_t* fb, int w) {
   // SLOT
   fillRect(fb, w, x0 + 2, BTN_Y1 + 2, STRIP_W - 4, BTN_H - 4, buttonBg(ui, R_SLOT, false));
   for(int i = 0; i < 3; i++) frameRect(fb, w, cx - 8, BTN_Y1 + 10 + i * 5, 16, 4, C_TEXT);  // stacked slots
-  drawTextCentred(fb, w, cx, BTN_Y1 + 34, "SLOT", C_TEXT, 1);
-  char n[4];
-  snprintf(n, sizeof(n), "%d", ui->settings->slot);
-  drawTextCentred(fb, w, cx, BTN_Y1 + 48, n, C_TEXT, 1);
+  drawTextCentred(fb, w, cx, BTN_Y1 + 34, "SAVE", C_TEXT, 1);
+  drawTextCentred(fb, w, cx, BTN_Y1 + 48, "STATE", C_TEXT, 1);
 }
 
 static void drawThumb(uint16_t* fb, int w, int x, int y, const SlotInfo* s) {
@@ -457,24 +464,30 @@ static void drawModal(Ui* ui, uint16_t* fb, int w) {
       drawTextCentred(fb, w, 160, 214, "START: BACK TO THE GAME", C_TEXT_OFF, 1);
       break;
     case UI_MODAL_SLOTS:
-      drawText(fb, w, 40, 14, "SAVE SLOTS", C_ACTIVE, 1);
+      drawText(fb, w, 40, 14, "SAVE STATES", C_ACTIVE, 1);
       button(fb, w, 230, 10, 54, 16, "CLOSE", false);
       for(int i = 0; i < STORE_SLOTS; i++) {
         int y = SLOT_Y0 + i * SLOT_STEP;
-        bool cur = i + 1 == ui->settings->slot;
-        fillRect(fb, w, 36, y, 248, SLOT_STEP - 2, cur ? RGB(64, 60, 30) : C_BUTTON);
-        drawThumb(fb, w, 40, y + 1, &ui->slots[i]);
-        snprintf(buf, sizeof(buf), "SLOT %d%s", i + 1, cur ? "  (IN USE)" : "");
-        drawText(fb, w, 88, y + 8, buf, cur ? C_ACTIVE : C_TEXT, 1);
-        drawText(fb, w, 88, y + 22, ui->slots[i].used ? (ui->slots[i].date[0] ? ui->slots[i].date : "SAVED") : "EMPTY",
-                 C_TEXT_OFF, 1);
+        const SlotInfo* si = &ui->slots[i];
+        fillRect(fb, w, 36, y, 248, SLOT_STEP - 2, RGB(44, 44, 58));
+        drawThumb(fb, w, 40, y + 1, si);
+        snprintf(buf, sizeof(buf), "STATE %d", i + 1);
+        drawText(fb, w, 88, y + 8, buf, C_TEXT, 1);
+        // date as "11-27 10:30" (fits beside the buttons)
+        drawText(fb, w, 88, y + 22, si->used ? (si->date[0] ? si->date + 5 : "SAVED") : "EMPTY", C_TEXT_OFF, 1);
+        button(fb, w, SLOT_SAVE_X, y + 6, SLOT_BTN_W - 4, 24, "SAVE", false);
+        if(si->used) button(fb, w, SLOT_LOAD_X, y + 6, SLOT_BTN_W - 4, 24, "LOAD", true);
+        else {
+          fillRect(fb, w, SLOT_LOAD_X, y + 6, SLOT_BTN_W - 4, 24, C_PANEL);
+          drawTextCentred(fb, w, SLOT_LOAD_X + (SLOT_BTN_W - 4) / 2, y + 15, "LOAD", C_TEXT_OFF, 1);
+        }
       }
       break;
     case UI_MODAL_CONFIRM:
-      snprintf(buf, sizeof(buf), "LOAD SLOT %d?", ui->confirmSlot);
+      snprintf(buf, sizeof(buf), "LOAD STATE %d?", ui->confirmSlot);
       drawTextCentred(fb, w, 160, 50, buf, C_ACTIVE, 2);
-      drawTextCentred(fb, w, 160, 86, "THE GAME RESTARTS WITH THAT SLOT.", C_TEXT, 1);
-      drawTextCentred(fb, w, 160, 100, "ANYTHING NOT SAVED IN THE GAME", C_TEXT, 1);
+      drawTextCentred(fb, w, 160, 86, "THE GAME CONTINUES FROM THAT MOMENT.", C_TEXT, 1);
+      drawTextCentred(fb, w, 160, 100, "WHAT YOU DID SINCE THEN", C_TEXT, 1);
       drawTextCentred(fb, w, 160, 112, "WILL BE LOST.", C_TEXT, 1);
       button(fb, w, 64, 160, 88, 28, "LOAD", true);
       button(fb, w, 168, 160, 88, 28, "CANCEL", false);
@@ -566,9 +579,6 @@ void ui_drawTop(Ui* ui, Runtime* rt, uint16_t* fb, const uint16_t* frame, const 
   snprintf(buf, sizeof(buf), "%dX", z);
   drawText(fb, w, px + 10, y, "ZOOM", C_TEXT_OFF, 1);
   drawText(fb, w, px + 60, y, buf, C_TEXT, 1);
-  snprintf(buf, sizeof(buf), "%d", ui->settings->slot);
-  drawText(fb, w, px + 90, y, "SLOT", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 120, y, buf, C_TEXT, 1);
   y += 18;
   if(ui->messageFrames) drawText(fb, w, px + 10, y, ui->message, C_ACTIVE, 1);
   y = 158;

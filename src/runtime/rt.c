@@ -831,6 +831,14 @@ void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool rig
 }
 
 void rt_setStrokeMode(Runtime* rt, int mode) { rt->strokeMode = mode; }
+
+int rt_saveState(Runtime* rt, uint8_t* buf) { return snes_saveState(rt->snes, buf); }
+
+bool rt_loadState(Runtime* rt, uint8_t* buf, int size) {
+  if(!snes_loadState(rt->snes, buf, size)) return false;
+  rt->vblankSeen = rt->snes->inVblank;  // the state was saved at a frame boundary
+  return true;
+}
 bool rt_strokesEnhanced(void) { return g_rt && g_rt->strokeMode != STROKE_ORIGINAL; }
 
 // ---------------------------------------------------------------------------

@@ -111,7 +111,7 @@ void slot_path(char* out, size_t n, const char* dir, int slot, const char* ext) 
 void slot_info(const char* dir, int slot, SlotInfo* info) {
   memset(info, 0, sizeof(*info));
   char path[300];
-  slot_path(path, sizeof(path), dir, slot, "srm");
+  slot_path(path, sizeof(path), dir, slot, "state");
   struct stat st;
   if(stat(path, &st) == 0) {
     info->used = true;
@@ -154,4 +154,48 @@ void slot_migrate(const char* dir, const char* oldSave) {
   struct stat st;
   if(stat(path, &st) == 0 || stat(oldSave, &st) != 0) return;
   rename(oldSave, path);
+}
+
+void slot_unmigrate(const char* dir, int slot, const char* battery) {
+  struct stat st;
+  if(stat(battery, &st) == 0) return;
+  char path[300];
+  slot_path(path, sizeof(path), dir, slot, "srm");
+  size_t n;
+  uint8_t* d = store_read(path, &n);
+  if(!d) return;
+  store_writeSafe(battery, d, n);
+  free(d);
+}
+
+#define STATE_MAGIC "MPST"
+#define STATE_VERSION 1u
+
+bool state_save(const char* dir, int slot, const uint8_t* state, size_t size, uint32_t romCrc) {
+  uint8_t* buf = malloc(size + 16);
+  if(!buf) return false;
+  uint32_t hdr[3] = { STATE_VERSION, romCrc, (uint32_t) size };
+  memcpy(buf, STATE_MAGIC, 4);
+  memcpy(buf + 4, hdr, sizeof(hdr));
+  memcpy(buf + 16, state, size);
+  char path[300];
+  slot_path(path, sizeof(path), dir, slot, "state");
+  bool ok = store_writeSafe(path, buf, size + 16);
+  free(buf);
+  return ok;
+}
+
+uint8_t* state_load(const char* dir, int slot, size_t* size, uint32_t romCrc) {
+  char path[300];
+  slot_path(path, sizeof(path), dir, slot, "state");
+  size_t n;
+  uint8_t* d = store_read(path, &n);
+  if(!d) return NULL;
+  uint32_t hdr[3];
+  if(n < 16 || memcmp(d, STATE_MAGIC, 4)) { free(d); return NULL; }
+  memcpy(hdr, d + 4, sizeof(hdr));
+  if(hdr[0] != STATE_VERSION || hdr[1] != romCrc || hdr[2] != n - 16) { free(d); return NULL; }
+  memmove(d, d + 16, n - 16);
+  *size = n - 16;
+  return d;
 }

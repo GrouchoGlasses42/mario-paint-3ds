@@ -7,7 +7,8 @@
 //
 // Files on the SD card, in sdmc:/3ds/mariopaint/:
 //   rom.sfc (or "Mario Paint (Japan, USA).sfc")  your ROM dump, required
-//   slot1.srm .. slot5.srm, slotN.thm            save slots (battery saves, thumbnails)
+//   mariopaint.srm                               battery save
+//   slot1.state .. slot5.state, slotN.thm        save states (whole machine, thumbnails)
 //   settings.ini                                 settings
 //   songs/SONG_####.WAV, log.txt
 // Photos go to sdmc:/DCIM/100NIN03, song MP3s to sdmc:/Music/Mario Paint.
@@ -200,9 +201,14 @@ static void saveBmp(const char* path, const u16* fb, int w) {
 // SAVE SONG: the recording is handed to the same thread and written as
 // sdmc:/3ds/mariopaint/songs/SONG_####.WAV.
 
+static uint32_t romCrc;  // states record the ROM they belong to
+
 static struct {
   volatile int state;  // 0 idle, 1 saving, 2 saved, 3 failed
-  bool song;           // a song (else a photo)
+  bool song;           // a song (else a photo, or a save state)
+  uint8_t* stateBuf;   // a save state (with frame: its thumbnail)
+  size_t stateSize;
+  int stateSlot;
   uint16_t frame[256 * 240];
   SongRec rec;
   char name[32];
@@ -214,7 +220,11 @@ static struct {
 static void saveThread(void* arg) {
   (void) arg;
   bool ok;
-  if(saveJob.song) {
+  if(saveJob.stateBuf) {
+    ok = state_save(DIR_PATH, saveJob.stateSlot, saveJob.stateBuf, saveJob.stateSize, romCrc);
+    slot_saveThumb(DIR_PATH, saveJob.stateSlot, saveJob.frame);
+    snprintf(saveJob.name, sizeof(saveJob.name), "STATE %d", saveJob.stateSlot);
+  } else if(saveJob.song) {
     // WAV in the app folder, MP3 in sdmc:/Music for the 3DS Sound app
     ok = wav_saveSong(DIR_PATH "/songs", &saveJob.rec, AUDIO_RATE, saveJob.name, sizeof(saveJob.name));
     int number = 0;
@@ -244,6 +254,32 @@ static void startSaveThread(void) {
     if(saveJob.song) songrec_free(&saveJob.rec);
     saveJob.state = 3;
   }
+}
+
+// SAVE STATE: snapshot now (the game is parked between frames), write on the
+// save thread (or right here if it is busy).
+static void saveState(Ui* ui, Runtime* rt, int slot, const uint16_t* frame) {
+  int n = rt_saveState(rt, NULL);
+  uint8_t* buf = malloc(n);
+  if(!buf) { ui_message(ui, "STATE NOT SAVED (MEMORY)", 180); return; }
+  rt_saveState(rt, buf);
+  if(saveJob.state == 0 && frame) {
+    memcpy(saveJob.frame, frame, sizeof(saveJob.frame));
+    saveJob.stateBuf = buf;
+    saveJob.stateSize = n;
+    saveJob.stateSlot = slot;
+    saveJob.song = false;
+    saveJob.state = 1;
+    ui->saving = true;
+    startSaveThread();
+    return;
+  }
+  bool ok = state_save(DIR_PATH, slot, buf, n, romCrc);
+  if(frame) slot_saveThumb(DIR_PATH, slot, frame);
+  free(buf);
+  char msg[40];
+  snprintf(msg, sizeof(msg), ok ? "STATE %d SAVED" : "STATE %d NOT SAVED", slot);
+  ui_message(ui, msg, 180);
 }
 
 static void requestSave(void* ctx, const uint16_t* frame) {
@@ -293,7 +329,11 @@ static void pollSave(Ui* ui) {
   }
   if(st < 2) return;
   char msg[48];
-  if(st == 2 && saveJob.song) snprintf(msg, sizeof(msg), "SAVED %.9s %s", saveJob.name, saveJob.mp3ok ? "WAV+MP3" : "(NO MP3)");
+  if(saveJob.stateBuf) {
+    free(saveJob.stateBuf);
+    saveJob.stateBuf = NULL;
+    snprintf(msg, sizeof(msg), st == 2 ? "%s SAVED" : "%s NOT SAVED", saveJob.name);
+  } else if(st == 2 && saveJob.song) snprintf(msg, sizeof(msg), "SAVED %.9s %s", saveJob.name, saveJob.mp3ok ? "WAV+MP3" : "(NO MP3)");
   else if(st == 2) snprintf(msg, sizeof(msg), "SAVED %s", saveJob.name);
   else snprintf(msg, sizeof(msg), "SAVE FAILED");
   logf_("%s (%.1f s)\n", msg, (double) (svcGetSystemTick() - saveJob.started) / SYSCLOCK_ARM11);
@@ -306,6 +346,7 @@ static void pollSave(Ui* ui) {
 // Settings, save slots and the game session
 
 #define SETTINGS_PATH DIR_PATH "/settings.ini"
+#define BATTERY_PATH DIR_PATH "/mariopaint.srm"
 static Settings settings;
 
 static void setVolume(int volume) {
@@ -337,13 +378,11 @@ static bool saveSram(void) {
   if(!game.rt || sramHash(game.rt->snes) == game.savedHash) return false;
   int size = snes_saveBattery(game.rt->snes, buf);
   if(size <= 0) return false;
-  char path[300];
-  slot_path(path, sizeof(path), DIR_PATH, settings.slot, "srm");
-  if(store_writeSafe(path, buf, size)) {
+  if(store_writeSafe(BATTERY_PATH, buf, size)) {
     game.savedHash = sramHash(game.rt->snes);
     return true;
   }
-  logf_("could not write %s\n", path);
+  logf_("could not write " BATTERY_PATH "\n");
   return false;
 }
 
@@ -354,15 +393,18 @@ static void saveSettings(void) {
   if(settings_save(&settings, SETTINGS_PATH)) savedSettings = settings;
 }
 
-static void gameStart(int slot) {
+// Start the game: the battery save, then optionally a save state (loaded
+// before the game thread runs: native code is never mid-routine then). The
+// state's battery memory is written to the battery file on the next save, as
+// in an emulator.
+static bool gameStart(uint8_t* state, size_t stateSize) {
   game.rt = rt_create(game.rom, (int) game.romSize, true);
   rt_applySettings(game.rt);
-  char path[300];
-  slot_path(path, sizeof(path), DIR_PATH, slot, "srm");
   size_t n;
-  uint8_t* sram = store_read(path, &n);
+  uint8_t* sram = store_read(BATTERY_PATH, &n);
   if(sram) { snes_loadBattery(game.rt->snes, sram, (int) n); free(sram); }
   game.savedHash = sramHash(game.rt->snes);
+  bool loaded = state && rt_loadState(game.rt, state, (int) stateSize);
   // Draw on another core: core 2 (New 3DS), else core 1 (system core, needs
   // a CPU time allowance), else inline on this core.
   game.renderWhere = "core 2";
@@ -373,7 +415,8 @@ static void gameStart(int slot) {
     game.renderWhere = "core 1";
   }
   if(!game.render) game.renderWhere = "inline";
-  logf_("slot %d (%s), render %s\n", slot, sram ? "loaded" : "empty", game.renderWhere);
+  logf_("battery %s%s, render %s\n", sram ? "loaded" : "empty", loaded ? ", state loaded" : "", game.renderWhere);
+  return loaded;
 }
 
 static void gameStop(void) {
@@ -455,9 +498,12 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  romCrc = crc;
   settings_load(&settings, SETTINGS_PATH);
   savedSettings = settings;
-  slot_migrate(DIR_PATH, DIR_PATH "/mariopaint.srm");
+  // one battery save again (save states replaced the battery-save slots of
+  // version 1.0): the slot that was in use becomes it
+  slot_unmigrate(DIR_PATH, settings.slot, BATTERY_PATH);
   // both screens: RGB565, double buffered (top: interface, bottom: picture + buttons)
   gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
   gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
@@ -467,7 +513,7 @@ int main(int argc, char** argv) {
   audioInit();
   setVolume(settings.volume);
   logf_("audio %d\n", audioOk);
-  gameStart(settings.slot);
+  gameStart(NULL, 0);
   // Saves (JPEG/MP3 encoding) run on the system core when we may use it.
   if(game.render && strcmp(game.renderWhere, "core 1") != 0 && R_SUCCEEDED(APT_SetAppCpuTimeLimit(50))) saveCore = 1;
   logf_("saves on core %d, generated routines %d\n", saveCore, g_numGenFuncs);
@@ -537,20 +583,31 @@ int main(int argc, char** argv) {
     switch(ui.action) {
       case UI_ACT_QUIT: quit = true; break;
       case UI_ACT_SETTINGS: setVolume(settings.volume); saveSettings(); break;
-      case UI_ACT_LOAD_SLOT:
-        if(saveSram() && cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+      case UI_ACT_SAVE_STATE:
+        saveState(&ui, game.rt, ui.actionSlot, cur);
+        break;
+      case UI_ACT_LOAD_STATE: {
+        size_t n;
+        uint8_t* st = state_load(DIR_PATH, ui.actionSlot, &n, romCrc);
+        if(!st) { ui_message(&ui, "STATE MISSING OR FROM ANOTHER BUILD", 240); break; }
+        saveSram();  // keep the battery save as it is now
         gameStop();
-        settings.slot = ui.actionSlot;
-        saveSettings();
-        gameStart(settings.slot);
+        bool ok = gameStart(st, n);
+        free(st);
+        char msg[40];
+        snprintf(msg, sizeof(msg), ok ? "STATE %d LOADED" : "STATE %d COULD NOT BE LOADED", ui.actionSlot);
+        int dots = ui.dotsSticky, zoom = ui.zoom;
         ui_init(&ui, &settings);  // fresh interface state for the restarted game
+        ui.dotsSticky = dots;
+        ui.zoom = zoom;
         ui.save = requestSave;
         ui.saveCtx = &ui;
         ui.onOpenSlots = openSlots;
+        ui_message(&ui, msg, 180);
         cur = NULL;
-        clearBottom();
         deadline = (double) svcGetSystemTick();
         break;
+      }
     }
     ui.action = UI_ACT_NONE;
     if(quit) break;
@@ -593,7 +650,8 @@ int main(int argc, char** argv) {
     if(debugShots && tick == 1500 && cur) requestSave(&ui, cur);  // exercise SAVE PHOTO once
     if(debugShots && tick == 1800) ui.recordSong = true;            // and a 5-second recording
     if(debugShots && tick == 2100) { ui.recordSong = false; ui.songDone = true; }
-    if(debugShots && tick == 2400) { ui.action = UI_ACT_LOAD_SLOT; ui.actionSlot = settings.slot % STORE_SLOTS + 1; }  // and a slot switch
+    if(debugShots && tick == 2400) { ui.action = UI_ACT_SAVE_STATE; ui.actionSlot = 5; }       // and a save state
+    if(debugShots && tick == 2550) { ui.action = UI_ACT_LOAD_STATE; ui.actionSlot = 5; }       // loaded back
     if(debugShots && tick == 2700) quit = true;                                                // and quit
     if(debugShots && top && tick % 600 == 0) {
       char path[64];
@@ -631,7 +689,7 @@ int main(int argc, char** argv) {
       drawn = 0;
       busyTicks = 0;
       lastReport = now;
-      if(saveSram() && cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+      saveSram();
     }
   }
 
@@ -648,7 +706,7 @@ int main(int argc, char** argv) {
   }
   EXIT_STEP("pending saves");
   // (the APT exit hook usually saved already: these only write what changed)
-  if(saveSram() && cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+  saveSram();
   EXIT_STEP("battery save");
   saveSettings();
   EXIT_STEP("settings");

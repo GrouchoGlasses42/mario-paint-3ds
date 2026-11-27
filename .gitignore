@@ -29,3 +29,4 @@ __pycache__/
 *.dmp
 dspfirm.cdc
 /res/3ds/local/
+/log.txt

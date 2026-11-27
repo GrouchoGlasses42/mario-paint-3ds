@@ -5,7 +5,8 @@
 // Tool strip (left; right when left-handed): LINES/DOTS (stroke style; L/R
 // swaps it while held) and ZOOM (top-screen magnification). File strip:
 // SAVE PHOTO (SAVE SONG in the music composer: plays the song from the start
-// and records it) and SLOT (save slots). The rest of the strips belongs to
+// and records it) and STATES (save states: the whole game saved to one of
+// five slots and loaded back exactly, like an emulator's). The rest of the strips belongs to
 // the game: touches there reach the picture edge.
 //
 // Keys: ZL or ZR = undo, C-stick = look
@@ -52,8 +53,9 @@ typedef struct UiInput {
 typedef struct UiClick { uint8_t x, y, left; } UiClick;
 enum { UI_SONG_IDLE, UI_SONG_STARTING, UI_SONG_RECORDING, UI_SONG_TAIL };
 enum { UI_MODAL_NONE, UI_MODAL_MENU, UI_MODAL_SLOTS, UI_MODAL_CONFIRM, UI_MODAL_SETTINGS, UI_MODAL_ABOUT };
-// what the frontend has to do (ui->action, reset by the frontend)
-enum { UI_ACT_NONE, UI_ACT_QUIT, UI_ACT_LOAD_SLOT, UI_ACT_SETTINGS };
+// what the frontend has to do (ui->action, reset by the frontend; actionSlot
+// for the states)
+enum { UI_ACT_NONE, UI_ACT_QUIT, UI_ACT_LOAD_STATE, UI_ACT_SETTINGS, UI_ACT_SAVE_STATE };
 
 typedef struct Ui {
   Settings* settings;  // owned by the frontend

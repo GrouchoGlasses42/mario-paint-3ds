@@ -145,6 +145,12 @@ void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool rig
 // (which leaves dots when the cursor moves fast). STROKE_ORIGINAL leaves the
 // flag alone (validation, tests).
 enum { STROKE_ORIGINAL = 0, STROKE_CONNECTED, STROKE_DOTTED };
+// Save states (whole machine). Call while the game is parked (between
+// frames). Load only into a runtime whose game has not run yet (just
+// created): native code on the game thread cannot have the state changed
+// under it mid-routine.
+int rt_saveState(Runtime* rt, uint8_t* buf);   // buf NULL: size needed
+bool rt_loadState(Runtime* rt, uint8_t* buf, int size);
 void rt_setStrokeMode(Runtime* rt, int mode);
 bool rt_strokesEnhanced(void);  // current runtime's mode is not STROKE_ORIGINAL
 

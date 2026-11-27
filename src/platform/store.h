@@ -26,7 +26,7 @@ typedef struct Settings {
   int volume;        // 0-100
   bool leftHanded;   // swap the side strips
   bool showFps;      // status line on the top screen
-  int slot;          // current save slot, 1-STORE_SLOTS
+  int slot;          // (unused since save states; kept for old settings files)
 } Settings;
 
 void settings_default(Settings* s);
@@ -37,7 +37,8 @@ bool settings_save(const Settings* s, const char* path);
 #define THUMB_W 40
 #define THUMB_H 35
 
-// <dir>/slotN.srm (battery save) and <dir>/slotN.thm (THUMB_W x THUMB_H RGB565)
+// Save states: <dir>/slotN.state (the whole machine, see state_save) and
+// <dir>/slotN.thm (THUMB_W x THUMB_H RGB565 picture at save time).
 void slot_path(char* out, size_t n, const char* dir, int slot, const char* ext);
 typedef struct SlotInfo {
   bool used;
@@ -50,5 +51,13 @@ void slot_info(const char* dir, int slot, SlotInfo* info);
 bool slot_saveThumb(const char* dir, int slot, const uint16_t* frame);
 // First run with slots: an old single battery save becomes slot 1.
 void slot_migrate(const char* dir, const char* oldSave);
+// Back to one battery save (save states replaced battery-save slots): if
+// `battery` does not exist, copy slot `slot`'s .srm there (the slot files stay).
+void slot_unmigrate(const char* dir, int slot, const char* battery);
+
+// State files: "MPST", format version, CRC32 of the ROM, size, then the
+// emulator state. A state from another ROM or format is refused.
+bool state_save(const char* dir, int slot, const uint8_t* state, size_t size, uint32_t romCrc);
+uint8_t* state_load(const char* dir, int slot, size_t* size, uint32_t romCrc);  // malloc'd, NULL if missing/invalid
 
 #endif

@@ -112,7 +112,7 @@ bulk cycle stepping is bit-exact.
    brush) replacing generated ones over time, for readability and touch-specific
    behaviour.
 7. ~~3DS polish~~: top screen, connected strokes, photo/song export, save
-   slots, START menu with settings and about, ZL/ZR/C-stick, left-handed mode,
+   states, START menu with settings and about, ZL/ZR/C-stick, left-handed mode,
    safe saves and APT hooks, ROM check, art from the ROM.
 8. ~~One-step build kit~~ (`tools/build_cia.sh`): ROM in, CIA out; tested
    from a fresh clone.
