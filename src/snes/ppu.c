@@ -262,6 +262,7 @@ void ppu_handleFrameStart(Ppu* ppu) {
 }
 
 int ppu_fastMode = 1; // 0 = per-pixel reference renderer, 1 = scanline renderer, 2 = both, compared
+bool ppu_skipRender;  // frame skipping: do not draw lines (sprite evaluation still runs)
 uint64_t ppu_checkedLines, ppu_mismatchedLines;
 static bool ppu_runLineFast(Ppu* ppu, int line);
 
@@ -270,6 +271,7 @@ void ppu_runLine(Ppu* ppu, int line) {
   // evaluate sprites
   memset(ppu->objPixelBuffer, 0, sizeof(ppu->objPixelBuffer));
   if(!ppu->forcedBlank) ppu_evaluateSprites(ppu, line - 1);
+  if(ppu_skipRender) return;
   // actual line
   if(ppu_fastMode && ppu_runLineFast(ppu, line)) {
     if(ppu_fastMode != 2) return;

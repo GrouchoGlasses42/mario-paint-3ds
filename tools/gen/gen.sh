@@ -25,5 +25,7 @@ for s in "$ROOT"/tests/scripts/*.txt; do
   "$MP" --headless --reference --script="$s" --trace="$TRACE" "$ROM" | tail -1
 done
 
-python3 -I "$ROOT/tools/gen/recomp.py" "$ROM" "$TRACE" "$ROOT/gen"
+DISASM=()
+[[ -d "$ROOT/refs/mp-disasm" ]] && DISASM=(--disasm "$ROOT/refs/mp-disasm")   # optional: static jump tables
+python3 -I "$ROOT/tools/gen/recomp.py" "$ROM" "$TRACE" "$ROOT/gen" "${DISASM[@]}"
 echo "Now rebuild: cmake --build build && make -f Makefile.3ds"

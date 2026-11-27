@@ -142,6 +142,7 @@ void ppu_handleFrameStart(Ppu* ppu);
 void ppu_runLine(Ppu* ppu, int line);
 // Renderer selection: 0 = per-pixel, 1 = scanline (default), 2 = both, compared.
 extern int ppu_fastMode;
+extern bool ppu_skipRender;  // frame skipping: lines are not drawn
 extern uint64_t ppu_checkedLines, ppu_mismatchedLines;
 uint8_t ppu_read(Ppu* ppu, uint8_t adr);
 void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val);

@@ -253,6 +253,9 @@ int main(int argc, char** argv) {
   extern uint32_t* g_interpProfile;
   extern bool g_dbgWatch;
   if(getenv("MP_WATCH")) g_dbgWatch = true;
+  extern uint32_t* g_bailProfile;
+  if(getenv("MP_BAIL_PROFILE")) g_bailProfile = calloc(32 << 15, sizeof(uint32_t));
+  if(getenv("MP_NO_RESUME")) main_->resumeDisabled = true;
   if(getenv("MP_INTERP_PROFILE")) g_interpProfile = calloc(32 << 15, sizeof(uint32_t));
   printf("Mario Paint: %s, %d hand ports, %d generated variants%s%s\n", o.reference ? "reference (ROM only)" : "hybrid",
          g_numPorts, g_numGenFuncs,
@@ -450,6 +453,15 @@ int main(int argc, char** argv) {
       if(best < 0) break;
       printf("interp %02X:%04X %u\n", best >> 15, 0x8000 | (best & 0x7fff), g_interpProfile[best]);
       g_interpProfile[best] = 0;
+    }
+  }
+  if(g_bailProfile) {
+    for(int n = 0; n < 15; n++) {
+      int best = -1;
+      for(int i = 0; i < (32 << 15); i++) if(g_bailProfile[i] && (best < 0 || g_bailProfile[i] > g_bailProfile[best])) best = i;
+      if(best < 0) break;
+      printf("bail %02X:%04X %u\n", best >> 15, 0x8000 | (best & 0x7fff), g_bailProfile[best]);
+      g_bailProfile[best] = 0;
     }
   }
   if(g_nativeOps + g_interpOps)

@@ -91,6 +91,8 @@ struct Runtime {
   uint8_t* hookBits;   // 2 MB bitmap, one bit per 24-bit address
   PortStats* stats;    // parallel to g_ports
   PortStats* genStats; // parallel to g_genFuncs
+  PortStats resumeStats;  // re-entries into generated routines at resume labels
+  bool resumeDisabled;
   bool validate;       // check native calls against the ROM routine
   bool validateAll;    // every call (default: first 64 per routine, then 1 in 16)
   int maxReports;      // detailed mismatch reports per routine

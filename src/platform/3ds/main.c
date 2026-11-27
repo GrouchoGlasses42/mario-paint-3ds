@@ -182,7 +182,13 @@ int main(int argc, char** argv) {
 
   u64 lastReport = svcGetSystemTick();
   u64 busyTicks = 0;
-  int frames = 0, cx = 128, cy = 112;
+  int frames = 0, drawn = 0, cx = 128, cy = 112;
+  // Adaptive frame skip: if emulating a frame takes longer than a 3DS frame,
+  // skip drawing the next one (at most 2 in a row) so the game and the sound
+  // keep full speed.
+  const u64 frameBudget = SYSCLOCK_ARM11 / 60;
+  int skipRun = 0;
+  bool skipNext = false;
   while(aptMainLoop()) {
     hidScanInput();
     u32 held = hidKeysHeld();
@@ -195,25 +201,36 @@ int main(int argc, char** argv) {
       cy = tp.py - OFS_Y;
     }
     bool right = touching && (held & (KEY_L | KEY_R));
-    rt_setInput(rt, cx, cy, true, touching && !right, right, 0);
+    // Place the cursor only while the stylus is down; otherwise the game keeps
+    // control of it (some screens move or reuse the cursor variables).
+    rt_setInput(rt, touching ? cx : 0, touching ? cy : 0, touching, touching && !right, right, 0);
 
     u64 t0 = svcGetSystemTick();
+    ppu_skipRender = skipNext;
     rt_runFrame(rt);
-    blitFrame(rt->snes->ppu);
+    if(!skipNext) blitFrame(rt->snes->ppu);
     audioFrame(rt->snes);
-    busyTicks += svcGetSystemTick() - t0;
+    u64 spent = svcGetSystemTick() - t0;
+    busyTicks += spent;
 
-    gfxFlushBuffers();
-    gfxSwapBuffers();
-    gspWaitForVBlank();
+    if(!skipNext) {
+      drawn++;
+      gfxFlushBuffers();
+      gfxSwapBuffers();
+    }
+    bool slow = spent > frameBudget;
+    skipNext = slow && skipRun < 2;
+    skipRun = skipNext ? skipRun + 1 : 0;
+    if(!slow) gspWaitForVBlank();  // pace to the display when we have time
 
     frames++;
     u64 now = svcGetSystemTick();
     if(now - lastReport >= SYSCLOCK_ARM11) {
       double secs = (double) (now - lastReport) / SYSCLOCK_ARM11;
-      printf("\x1b[12;0H%5.1f fps, frame time %5.1f ms   \n", frames / secs,
+      printf("\x1b[12;0H%5.1f game fps, %5.1f drawn, %5.1f ms/frame   \n", frames / secs, drawn / secs,
              (double) busyTicks / frames * 1000.0 / SYSCLOCK_ARM11);
       frames = 0;
+      drawn = 0;
       busyTicks = 0;
       lastReport = now;
       uint32_t h = sramHash(rt->snes);

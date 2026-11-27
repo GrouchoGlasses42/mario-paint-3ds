@@ -19,9 +19,9 @@
 #include "cpu.h"
 #include "cart.h"
 
-enum { GEN_OK = 0, GEN_BAIL = 1 };
+enum { GEN_OK = 0, GEN_BAIL = 1, GEN_NORESUME = 2 };  // NORESUME: no resume entry at c->pc
 
-typedef int (*GenFn)(void);
+typedef int (*GenFn)(int resume);  // resume = 0: run from the entry; 1: re-enter at c->pc
 
 typedef struct GenFunc {
   uint32_t adr;
@@ -31,6 +31,10 @@ typedef struct GenFunc {
 
 extern const GenFunc g_genFuncs[];
 extern const int g_numGenFuncs;
+// Resume entries: labels inside generated routines where native execution can
+// be re-entered after a bail (adr/m/x = label and its state; fn = routine).
+extern const GenFunc g_genResume[];
+extern const int g_numGenResume;
 // Per g_genFuncs index: 1 = generated code may call this variant directly,
 // 0 = route the call through the dispatcher (validation, disabled variants).
 extern uint8_t* g_genDirect;
@@ -223,6 +227,7 @@ static inline int DO_RTL(Cpu* c) { uint16_t p = PULL16(c) + 1; c->k = PULL8(c); 
 static inline int DO_RTI(Cpu* c) { SETP(c, PULL8(c)); uint16_t p = PULL16(c); c->k = PULL8(c); c->pc = p; return GEN_OK; }
 
 // Resume in the interpreter at bank:pc.
-#define BAIL(c, k_, pc_) do { (c)->k = (k_); (c)->pc = (pc_); return GEN_BAIL; } while(0)
+void rt_noteBail(uint32_t adr);  // statistics (MP_BAIL_PROFILE)
+#define BAIL(c, k_, pc_) do { (c)->k = (k_); (c)->pc = (pc_); rt_noteBail(((uint32_t) (k_) << 16) | (pc_)); return GEN_BAIL; } while(0)
 
 #endif

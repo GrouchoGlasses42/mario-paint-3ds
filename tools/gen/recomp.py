@@ -10,8 +10,13 @@ depends on the generator being complete; coverage only affects speed.
 Inputs: the ROM, plus an execution trace (mp --trace=FILE) giving the M/X flag
 states each instruction ran with, subroutine entries and indirect jump targets.
 
-Usage: recomp.py <rom.sfc> <trace.txt> <outdir>
+Optionally, the Yoshifanatic1 disassembly (--disasm DIR) supplies the set of
+code labels, which lets the generator follow jump tables statically (screens
+and tools the trace never reached).
+
+Usage: recomp.py <rom.sfc> <trace.txt> <outdir> [--disasm DIR]
 """
+import re
 import collections
 import os
 import sys
@@ -185,15 +190,32 @@ class Func:
         self.nodes = {}        # (addr, m, x) -> Insn
         self.labels = set()    # (addr, m, x) that need labels
         self.order = []
+        self.conts = {}        # (addr, m, x) of a PLP/call -> candidate states after it
 
     @property
     def name(self):
         return f"g_{self.entry:06X}_{self.m}{self.x}"
 
 
+def load_code_labels(disasm_dir):
+    """CODE_xxxxxx labels from the disassembly (addresses known to be code)."""
+    labels = set()
+    if not disasm_dir:
+        return labels
+    path = os.path.join(disasm_dir, 'MPAINT', 'Routine_Macros_MPAINT.asm')
+    if not os.path.exists(path):
+        return labels
+    for line in open(path, errors='replace'):
+        m = re.match(r'^CODE_([0-9A-F]{6}):', line)
+        if m:
+            labels.add(int(m.group(1), 16))
+    return labels
+
+
 class Program:
-    def __init__(self, rom, trace):
+    def __init__(self, rom, trace, code_labels=None):
         self.rom, self.trace = rom, trace
+        self.code_labels = code_labels or set()
         self.entries = set()       # function entry addresses
         self.variants = {}         # (addr, m, x) -> Func
         self.pending = []
@@ -219,6 +241,21 @@ class Program:
                     self.add_entry(addr, *st)
         # Pass 1 only registers addresses; bodies are decoded in build().
 
+    def jump_table(self, i):
+        """Targets of a JMP/JSR (abs,X) table, read statically: consecutive
+        words in the code bank that point at known code labels."""
+        if i.mode != 'absix' or not self.code_labels:
+            return []
+        bank = i.addr & 0xFF0000
+        out = []
+        for k in range(128):
+            w = self.rom.w(bank | ((i.operand + 2 * k) & 0xFFFF))
+            t = bank | w
+            if t not in self.code_labels:
+                break
+            out.append(t)
+        return out
+
     def post_call_state(self, after, m, x):
         """State assumed after a call returns (guarded at runtime)."""
         st = self.trace.states(after)
@@ -228,14 +265,25 @@ class Program:
             return (m, x)
         return st[0]
 
+    def continuation_states(self, after, m, x, guess=None):
+        """Candidate M/X states after a PLP or a call: the static guess first,
+        then every state the trace saw at the next instruction."""
+        cands = []
+        for st in ([guess] if guess else []) + [(m, x)] + self.trace.states(after):
+            if st not in cands:
+                cands.append(st)
+        return cands
+
     def decode_func(self, f):
-        work = [(f.entry, f.m, f.x)]
+        # Work items carry a static stack of P values saved by PHP, so a PLP
+        # usually restores a known state (PHP at entry / PLP before return).
+        work = [(f.entry, f.m, f.x, ())]
         f.labels.add((f.entry, f.m, f.x))
         while work:
-            key = work.pop()
+            addr, m, x, pstack = work.pop()
+            key = (addr, m, x)
             if key in f.nodes:
                 continue
-            addr, m, x = key
             if not is_code_addr(addr):
                 f.nodes[key] = None  # bail node
                 continue
@@ -244,11 +292,11 @@ class Program:
             mn = i.mn
             nxt = next_addr(i)
 
-            def go(a, mm=m, xx=x, label=True):
+            def go(a, mm=m, xx=x, label=True, ps=pstack):
                 k2 = (a, mm, xx)
                 if label:
                     f.labels.add(k2)
-                work.append(k2)
+                work.append((a, mm, xx, ps))
             if mn in BRANCH:
                 t = branch_target(i)
                 if t in self.entries and t != f.entry:
@@ -271,6 +319,8 @@ class Program:
                         self.add_entry(t, m, x)
                     elif is_code_addr(t):
                         go(t)
+                for t in self.jump_table(i):
+                    self.add_entry(t, m, x)
             elif mn in ('JSR', 'JSL'):
                 if i.mode == 'abs':
                     self.add_entry((i.addr & 0xFF0000) | i.operand, m, x)
@@ -279,18 +329,31 @@ class Program:
                 else:
                     for t in self.trace.edges.get(addr, ()):
                         self.add_entry(t, m, x)
-                go(nxt, *self.post_call_state(nxt, m, x), label=False)
+                    for t in self.jump_table(i):
+                        self.add_entry(t, m, x)
+                # The callee may return with other M/X: continue in each
+                # candidate state (resume entries, label=True).
+                cands = self.continuation_states(nxt, m, x)
+                f.conts[key] = cands
+                for st in cands:
+                    go(nxt, *st, label=True)
             elif mn in ('RTS', 'RTL', 'RTI', 'BRK', 'COP', 'STP', 'WDM', 'XCE'):
                 pass
             elif mn == 'REP':
                 go(nxt, 0 if i.operand & 0x20 else m, 0 if i.operand & 0x10 else x, label=False)
             elif mn == 'SEP':
                 go(nxt, 1 if i.operand & 0x20 else m, 1 if i.operand & 0x10 else x, label=False)
+            elif mn == 'PHP':
+                go(nxt, label=False, ps=pstack + ((m, x),))
             elif mn == 'PLP':
-                go(nxt, *self.post_call_state(nxt, m, x), label=False)
+                guess = pstack[-1] if pstack else None
+                rest = pstack[:-1] if pstack else ()
+                cands = self.continuation_states(nxt, m, x, guess)
+                f.conts[key] = cands
+                for st in cands:
+                    go(nxt, *st, label=True, ps=rest)
             else:
                 go(nxt, label=False)
-        # Any node reachable by more than fallthrough needs a label: computed at emission.
 
     def build(self):
         self.seed()
@@ -377,8 +440,22 @@ class Emitter:
         nodes = f.nodes
         # Labels: targets of jumps/branches plus nodes not reached by fallthrough.
         order = sorted(k for k in nodes)
-        out.append(f"int {f.name}(void) {{")
+        out.append(f"int {f.name}(int resume) {{")
         out.append("  Cpu* const c = g_cpu;")
+        # Resume entries: re-enter native code at a label after a bail.
+        res = self.resume_labels(f)
+        if res:
+            out.append("  if(resume) switch(c->pc) {")
+            by_pc = collections.defaultdict(list)
+            for (a, m, x) in res:
+                by_pc[a & 0xFFFF].append((a, m, x))
+            for pc, ks in sorted(by_pc.items()):
+                conds = " ".join(f"if(c->mf == {m} && c->xf == {x}) goto {self.lbl(a, m, x)};" for (a, m, x) in ks)
+                out.append(f"    case {hx(pc)}: {conds} return GEN_NORESUME;")
+            out.append("    default: return GEN_NORESUME;")
+            out.append("  }")
+        else:
+            out.append("  if(resume) return GEN_NORESUME;")
         out.append(f"  goto {self.lbl(f.entry, f.m, f.x)};")
         # Emit nodes grouped by state, in address order, with explicit gotos when
         # the fallthrough successor is not the next emitted node.
@@ -398,13 +475,25 @@ class Emitter:
         out.append("}")
         out.append("")
 
+    def resume_labels(self, f):
+        """Labels usable as resume entries: labelled nodes other than the entry,
+        in the function's own bank."""
+        out = []
+        for k in sorted(f.labels):
+            if k == (f.entry, f.m, f.x) or k not in f.nodes or f.nodes[k] is None:
+                continue
+            if (k[0] >> 16) != (f.entry >> 16):
+                continue
+            out.append(k)
+        return out
+
     def call(self, f, target, m, x, ret_check_pc, ret_check_k):
         """Code for calling `target` after the return address was pushed."""
         g = self.func_ref(target, m, x)
         lines = []
         if g is not None:
             idx = self.index[(target, m, x)]
-            lines.append(f"if((g_genDirect[{idx}]) ? {g.name}() : rt_call({hx(target, 6)})) return GEN_BAIL;")
+            lines.append(f"if((g_genDirect[{idx}]) ? {g.name}(0) : rt_call({hx(target, 6)})) return GEN_BAIL;")
         else:
             lines.append(f"if(rt_call({hx(target, 6)})) return GEN_BAIL;")
         lines.append(f"if(c->pc != {hx(ret_check_pc)} || c->k != {hx(ret_check_k, 2)}) return GEN_BAIL;")
@@ -415,8 +504,16 @@ class Emitter:
         if g is not None:
             idx = self.index[(target, m, x)]
             return [f"c->k = {hx(target >> 16, 2)}; c->pc = {hx(target & 0xFFFF)};",
-                    f"return (g_genDirect[{idx}]) ? {g.name}() : rt_jump();"]
+                    f"return (g_genDirect[{idx}]) ? {g.name}(0) : rt_jump();"]
         return [f"c->k = {hx(target >> 16, 2)}; c->pc = {hx(target & 0xFFFF)};", "return rt_jump();"]
+
+    def dispatch_state(self, f, i, nxt):
+        """After a PLP or a call: jump to the continuation for the actual M/X
+        state, or bail if no candidate was generated for it."""
+        cands = f.conts.get((i.addr, i.m, i.x), [(i.m, i.x)])
+        lines = [f"if(c->mf == {m} && c->xf == {x}) goto {self.lbl(nxt, m, x)};" for (m, x) in cands]
+        lines.append(f"BAIL(c, {hx(nxt >> 16, 2)}, {hx(nxt & 0xFFFF)});")
+        return lines
 
     def guard(self, addr, m, x):
         bank, pc = addr >> 16, addr & 0xFFFF
@@ -598,8 +695,7 @@ class Emitter:
         if mn == 'PLD':
             return c + ["c->dp = PULL16(c); NZ16(c, c->dp);"], fall
         if mn == 'PLP':
-            st = self.prog.post_call_state(nxt, m, x)
-            return c + ["SETP(c, PULL8(c));"] + self.guard(nxt, *st), (nxt,) + st
+            return c + ["SETP(c, PULL8(c));"] + self.dispatch_state(f, i, nxt), None
         if mn == 'PEA':
             return c + [f"PUSH16(c, {hx(i.operand)});"], fall
         if mn == 'PEI':
@@ -636,7 +732,6 @@ class Emitter:
             return lines, None
         if mn in ('JSR', 'JSL'):
             ret_pc = nxt & 0xFFFF
-            post = self.prog.post_call_state(nxt, m, x)
             lines = c + [f"c->pc = {hx(pc)}; if(rt_sync()) return GEN_BAIL;"]
             if mn == 'JSL':
                 t = i.operand
@@ -652,11 +747,7 @@ class Emitter:
                              f"(R8(((uint32_t) c->k << 16) | ((uint16_t) ({hx(i.operand)} + c->x + 1))) << 8);")
                 lines.append(f"  if(rt_call(((uint32_t) c->k << 16) | t)) return GEN_BAIL; }}")
                 lines.append(f"if(c->pc != {hx(ret_pc)} || c->k != {hx(bank, 2)}) return GEN_BAIL;")
-            if post != (m, x):
-                lines += self.guard(nxt, *post)
-            else:
-                lines += self.guard(nxt, m, x)
-            return lines, (nxt,) + post
+            return lines + self.dispatch_state(f, i, nxt), None
         if mn == 'RTS':
             return c + ["return DO_RTS(c);"], None
         if mn == 'RTL':
@@ -680,14 +771,21 @@ class Emitter:
 
 
 def main():
-    if len(sys.argv) != 4:
+    args = sys.argv[1:]
+    disasm = None
+    if '--disasm' in args:
+        k = args.index('--disasm')
+        disasm = args[k + 1]
+        del args[k:k + 2]
+    if len(args) != 3:
         print(__doc__)
         return 2
-    rom = Rom(open(sys.argv[1], 'rb').read())
-    trace = Trace(sys.argv[2])
-    outdir = sys.argv[3]
+    rom = Rom(open(args[0], 'rb').read())
+    trace = Trace(args[1])
+    outdir = args[2]
     os.makedirs(outdir, exist_ok=True)
-    prog = Program(rom, trace)
+    labels = load_code_labels(disasm)
+    prog = Program(rom, trace, labels)
     prog.build()
     funcs = [f for f in prog.variants.values() if f is not None and f.nodes]
     funcs.sort(key=lambda f: (f.entry, f.m, f.x))
@@ -702,7 +800,7 @@ def main():
     header = ['// Generated from the user\'s ROM by tools/gen/recomp.py. Do not edit or commit.',
               '#include "gen_rt.h"', '#pragma GCC diagnostic ignored "-Wunused-label"',
               '#pragma GCC diagnostic ignored "-Wunused-variable"', '']
-    protos = [f"int {f.name}(void);" for f in funcs]
+    protos = [f"int {f.name}(int resume);" for f in funcs]
     total_insns = 0
     for bank, fs in sorted(by_bank.items()):
         out = header + protos + ['']
@@ -715,6 +813,15 @@ def main():
     for f in funcs:
         tab.append(f"  {{ {hx(f.entry, 6)}, {f.m}, {f.x}, {f.name} }},")
     tab += ['};', f'const int g_numGenFuncs = {len(funcs)};', '']
+    tab += ['const GenFunc g_genResume[] = {']
+    nres = 0
+    for f in funcs:
+        for (a, m, x) in em.resume_labels(f):
+            tab.append(f"  {{ {hx(a, 6)}, {m}, {x}, {f.name} }},")
+            nres += 1
+    if nres == 0:
+        tab.append("  { 0, 0, 0, 0 },")
+    tab += ['};', f'const int g_numGenResume = {nres};', '']
     with open(os.path.join(outdir, "gen_table.c"), 'w') as fh:
         fh.write('\n'.join(tab) + '\n')
     uniq = len({k[0] for f in funcs for k in f.nodes})

@@ -183,6 +183,7 @@ void rt_runFrame(Runtime* rt) {
 
 static int* g_portOrder;  // indices into g_ports sorted by address
 static int* g_genOrder;   // indices into g_genFuncs sorted by (adr, m, x)
+static int* g_resOrder;   // indices into g_genResume sorted by (adr, m, x)
 
 static int cmpPort(const void* a, const void* b) {
   uint32_t x = g_ports[*(const int*) a].adr, y = g_ports[*(const int*) b].adr;
@@ -196,6 +197,34 @@ static uint32_t genKey(int i) {
 static int cmpGen(const void* a, const void* b) {
   uint32_t x = genKey(*(const int*) a), y = genKey(*(const int*) b);
   return (x > y) - (x < y);
+}
+
+static uint32_t resKey(int i) {
+  return (g_genResume[i].adr << 2) | (g_genResume[i].m << 1) | g_genResume[i].x;
+}
+
+static int cmpRes(const void* a, const void* b) {
+  uint32_t x = resKey(*(const int*) a), y = resKey(*(const int*) b);
+  return (x > y) - (x < y);
+}
+
+static int findResume(uint32_t adr, bool m, bool x) {
+  uint32_t key = (adr << 2) | (m << 1) | x;
+  int lo = 0, hi = g_numGenResume - 1;
+  while(lo <= hi) {
+    int mid = (lo + hi) / 2;
+    uint32_t k = resKey(g_resOrder[mid]);
+    if(k == key) return g_resOrder[mid];
+    if(k < key) lo = mid + 1; else hi = mid - 1;
+  }
+  return -1;
+}
+
+// Bail statistics (MP_BAIL_PROFILE): count per bail address.
+uint32_t* g_bailProfile;
+void rt_noteBail(uint32_t adr) {
+  if(g_bailProfile && (adr & 0xffff) >= 0x8000 && ((adr >> 16) & 0x7f) < 0x20)
+    g_bailProfile[(((adr >> 16) & 0x1f) << 15) | (adr & 0x7fff)]++;
 }
 
 static void buildIndexes(void) {
@@ -212,6 +241,9 @@ static void buildIndexes(void) {
   g_genOrder = malloc(sizeof(int) * (g_numGenFuncs + 1));
   for(int i = 0; i < g_numGenFuncs; i++) g_genOrder[i] = i;
   qsort(g_genOrder, g_numGenFuncs, sizeof(int), cmpGen);
+  g_resOrder = malloc(sizeof(int) * (g_numGenResume + 1));
+  for(int i = 0; i < g_numGenResume; i++) g_resOrder[i] = i;
+  qsort(g_resOrder, g_numGenResume, sizeof(int), cmpRes);
   g_genDirect = malloc(g_numGenFuncs + 1);
   memset(g_genDirect, 1, g_numGenFuncs + 1);
 }
@@ -397,6 +429,7 @@ typedef struct Target {
   PortStats* st;
   const Port* port;   // hand port, or
   GenFn gen;          // generated routine
+  int resume;         // 1: re-enter the generated routine at c->pc
   uint8_t ignore;
 } Target;
 
@@ -406,7 +439,7 @@ static int runTarget(Snes* s, const Target* t) {
     doReturn(s, t->port->ret);
     return GEN_OK;
   }
-  return t->gen();
+  return t->gen(t->resume);
 }
 
 // Debug: recent dispatches (address, SP, status) to diagnose control-flow bugs.
@@ -456,10 +489,19 @@ static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
     t.ignore = t.port->ignore;
   } else {
     int gi = rt_genIndex(adr & 0x7fffff, c->mf, c->xf);
-    if(gi < 0 || rt->genStats[gi].disabled) return false;
-    t.gen = g_genFuncs[gi].fn;
-    t.st = &rt->genStats[gi];
-    snprintf(nameBuf, sizeof(nameBuf), "gen m%dx%d", g_genFuncs[gi].m, g_genFuncs[gi].x);
+    if(gi >= 0 && !rt->genStats[gi].disabled) {
+      t.gen = g_genFuncs[gi].fn;
+      t.st = &rt->genStats[gi];
+      snprintf(nameBuf, sizeof(nameBuf), "gen m%dx%d", g_genFuncs[gi].m, g_genFuncs[gi].x);
+    } else {
+      // Not a routine entry: maybe a resume label inside a generated routine.
+      int ri = findResume(adr & 0x7fffff, c->mf, c->xf);
+      if(ri < 0 || rt->resumeDisabled) return false;
+      t.gen = g_genResume[ri].fn;
+      t.resume = 1;
+      t.st = &rt->resumeStats;
+      snprintf(nameBuf, sizeof(nameBuf), "resume m%dx%d", g_genResume[ri].m, g_genResume[ri].x);
+    }
     t.name = nameBuf;
   }
   t.st->calls++;
@@ -475,7 +517,7 @@ static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
     rt_flush();
     g_snes = prevSnes;
     g_rt = prevRt;
-    return true;
+    return *status != GEN_NORESUME;
   }
 
   // Validation: snapshot, run native, run the ROM routine on the snapshot,
@@ -500,6 +542,10 @@ static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
   g_snes = prevSnes;
   g_rt = prevRt;
 
+  if(*status == GEN_NORESUME) {  // nothing ran
+    snapFree(&sn);
+    return false;
+  }
   if(*status == GEN_BAIL || s->frames != frame0 || c->intCount != ints0 || rt->yields != yields0) {
     // Bailed mid-routine (the interpreter continues from a consistent state),
     // reached a frame boundary or took an interrupt: cannot compare against
@@ -661,6 +707,7 @@ Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
     rt->hookBits = calloc(1, 0x1000000 / 8);
     for(int i = 0; i < g_numPorts; i++) setHookBit(rt, g_ports[i].adr, true);
     for(int i = 0; i < g_numGenFuncs; i++) setHookBit(rt, g_genFuncs[i].adr, true);
+    for(int i = 0; i < g_numGenResume; i++) setHookBit(rt, g_genResume[i].adr, true);
     rt->snes->cpu->hookBits = rt->hookBits;
     rt->snes->cpu->hook = onHook;
     rt->snes->cpu->hookCtx = rt;
@@ -765,6 +812,8 @@ void rt_printStats(Runtime* rt) {
              g_genFuncs[i].m, g_genFuncs[i].x, st->calls, st->validated, st->failed, st->unchecked);
     }
   }
+  printf("resume entries: %u re-entries, %u validated, %u failed, %u unchecked\n", rt->resumeStats.calls,
+         rt->resumeStats.validated, rt->resumeStats.failed, rt->resumeStats.unchecked);
   printf("generated: %d variants, %d reached, %d without failures, %d with failures; "
          "%llu calls, %llu validated, %llu unchecked\n",
          g_numGenFuncs, greached, gok, gfail, (unsigned long long) calls, (unsigned long long) validated,
