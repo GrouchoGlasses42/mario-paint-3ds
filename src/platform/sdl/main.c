@@ -250,6 +250,10 @@ int main(int argc, char** argv) {
     loadSram(main_->snes, sramPath);
     if(ref) loadSram(ref->snes, sramPath);
   }
+  extern uint32_t* g_interpProfile;
+  extern bool g_dbgWatch;
+  if(getenv("MP_WATCH")) g_dbgWatch = true;
+  if(getenv("MP_INTERP_PROFILE")) g_interpProfile = calloc(32 << 15, sizeof(uint32_t));
   printf("Mario Paint: %s, %d hand ports, %d generated variants%s%s\n", o.reference ? "reference (ROM only)" : "hybrid",
          g_numPorts, g_numGenFuncs,
          o.validate ? ", validating" : "", ref ? ", lockstep verify" : "");
@@ -367,6 +371,12 @@ int main(int argc, char** argv) {
       rt_runFrame(ref);
       Cpu* rc = ref->snes->cpu;
       Cpu* mc = main_->snes->cpu;
+      if(getenv("MP_INTS") && rc->intCount != mc->intCount) {
+        printf("[ints] frame %ld: ref %u interrupts, hybrid %u (nmiEnabled ref %d hyb %d, inNmi %d/%d)\n", frame,
+               (unsigned) rc->intCount, (unsigned) mc->intCount, ref->snes->nmiEnabled, main_->snes->nmiEnabled,
+               ref->snes->inNmi, main_->snes->inNmi);
+        mc->intCount = rc->intCount;
+      }
       // Same instruction, stack and registers (a loop at the same PC can be
       // at a different iteration).
       bool aligned = rc->k == mc->k && rc->pc == mc->pc && rc->sp == mc->sp && rc->a == mc->a &&
@@ -430,6 +440,22 @@ int main(int argc, char** argv) {
   }
 
   printf("ran %ld frames\n", frame);
+  if(g_interpProfile) {
+    extern uint64_t g_interpOutside;
+    printf("interpreted outside ROM: %llu\n", (unsigned long long) g_interpOutside);
+    // Top interpreted addresses, to find code the generator misses.
+    for(int n = 0; n < 25; n++) {
+      int best = -1;
+      for(int i = 0; i < (32 << 15); i++) if(g_interpProfile[i] && (best < 0 || g_interpProfile[i] > g_interpProfile[best])) best = i;
+      if(best < 0) break;
+      printf("interp %02X:%04X %u\n", best >> 15, 0x8000 | (best & 0x7fff), g_interpProfile[best]);
+      g_interpProfile[best] = 0;
+    }
+  }
+  if(g_nativeOps + g_interpOps)
+    printf("instructions: %.1f%% native (%llu native, %llu interpreted)\n",
+           100.0 * g_nativeOps / (g_nativeOps + g_interpOps), (unsigned long long) g_nativeOps,
+           (unsigned long long) g_interpOps);
   if(ppu_fastMode == 2)
     printf("ppu check: %llu lines compared, %llu differ\n", (unsigned long long) ppu_checkedLines,
            (unsigned long long) ppu_mismatchedLines);

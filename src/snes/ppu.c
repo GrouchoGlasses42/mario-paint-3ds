@@ -303,7 +303,7 @@ void ppu_runLine(Ppu* ppu, int line) {
 // each BG tile row once per line instead of once per pixel. Returns false for
 // configurations it does not handle (the caller then uses the per-pixel path).
 
-static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAdd, uint8_t* pix, uint8_t* pri) {
+static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAdd, uint8_t* pix, uint8_t* pri, bool* has) {
   BgLayer* bg = &ppu->bgLayer[layer];
   int ly = y;
   bool mosaic = bg->mosaicEnabled && ppu->mosaicSize > 1;
@@ -353,12 +353,16 @@ static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAd
     memcpy(pix, tmp, 256);
     memcpy(pri, tmpPri, 256);
   }
+  has[0] = has[1] = false;
+  for(int i = 0; i < 256; i++) if(pix[i]) has[pri[i]] = true;
 }
 
 typedef struct FastLine {
   uint8_t pix[4][256];
   uint8_t pri[4][256];
   bool win[6][256];
+  bool has[6][2];  // layer has opaque pixels at priority 0 / 1 on this line
+  const bool* objHas;  // sprites: priorities 0-3
 } FastLine;
 
 // Compose one screen (main or sub) for the whole line: walk the layer order
@@ -372,6 +376,7 @@ static void ppu_composeLine(Ppu* ppu, FastLine* fl, int actMode, bool sub, uint8
     int prio = prioritysPerMode[actMode][i];
     bool enabled = sub ? ppu->layer[l].subScreenEnabled : ppu->layer[l].mainScreenEnabled;
     if(!enabled) continue;
+    if(l < 4 ? !fl->has[l][prio & 1] : !fl->objHas[prio & 3]) continue;  // nothing to draw
     bool windowed = sub ? ppu->layer[l].subScreenWindowed : ppu->layer[l].mainScreenWindowed;
     const bool* win = windowed ? fl->win[l] : NULL;
     const uint8_t* pix = l < 4 ? fl->pix[l] : ppu->objPixelBuffer;
@@ -406,12 +411,17 @@ static bool ppu_runLineFast(Ppu* ppu, int y) {
   for(int l = 0; l < layers; l++) {
     if(!ppu->layer[l].mainScreenEnabled && !ppu->layer[l].subScreenEnabled) {
       memset(fl.pix[l], 0, 256);
+      fl.has[l][0] = fl.has[l][1] = false;
       continue;
     }
     int depth = ppu->mode == 0 ? 2 : (l == 2 ? 2 : 4);
-    ppu_renderBgLine(ppu, l, y, depth, ppu->mode == 0 ? 8 * l : 0, fl.pix[l], fl.pri[l]);
+    ppu_renderBgLine(ppu, l, y, depth, ppu->mode == 0 ? 8 * l : 0, fl.pix[l], fl.pri[l], fl.has[l]);
   }
-  if(layers == 3) memset(fl.pix[3], 0, 256);
+  if(layers == 3) { memset(fl.pix[3], 0, 256); fl.has[3][0] = fl.has[3][1] = false; }
+  // sprites: priorities 0-3
+  bool objHas[4] = { false, false, false, false };
+  for(int x = 0; x < 256; x++) if(ppu->objPixelBuffer[x]) objHas[ppu->objPriorityBuffer[x] & 3] = true;
+  fl.objHas = objHas;
   for(int l = 0; l < 6; l++) {
     if(!ppu->windowLayer[l].window1enabled && !ppu->windowLayer[l].window2enabled) {
       memset(fl.win[l], 0, 256);

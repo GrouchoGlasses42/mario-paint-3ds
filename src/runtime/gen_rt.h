@@ -39,15 +39,17 @@ extern int g_cyc;               // pending master cycles not yet run on the hard
 
 // Implemented in rt.c.
 void rt_flush(void);                       // run pending cycles (no interrupts)
-void rt_sync(void);                        // flush, then service interrupts / frame yield (c->pc = resume point)
+int rt_sync(void);                         // flush, then service interrupts / frame yield (c->pc = resume point);
+                                           // GEN_BAIL if an interrupt handler did not return there
 uint8_t rt_busRead(uint32_t ea);           // I/O and other non-fast-path reads (flushes first)
 void rt_busWrite(uint32_t ea, uint8_t v);  // I/O and other non-fast-path writes (flushes first)
 int rt_call(uint32_t target);              // after the return address is pushed: run target (generated or interpreted)
 int rt_jump(void);                         // tail jump to c->k:c->pc in the same stack frame
-void rt_wai(void);
+int rt_wai(void);
 int rt_genIndex(uint32_t adr, bool m, bool x);  // -1 if no generated variant
 
-#define CYC(n) (g_cyc += (n))
+extern uint64_t g_nativeOps, g_interpOps;  // instruction counters (statistics)
+#define CYC(n) (g_cyc += (n), g_nativeOps++)
 
 // ---------------------------------------------------------------------------
 // Memory. Fast paths: WRAM and LoROM ROM; everything else via the bus.

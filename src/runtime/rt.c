@@ -14,6 +14,30 @@
 Snes* g_snes;
 Runtime* g_rt;
 int g_cyc;
+uint64_t g_nativeOps, g_interpOps;
+uint32_t* g_interpProfile;  // optional: interpreted instructions per code address (banks 00-1F)
+
+uint64_t g_interpOutside;  // interpreted instructions outside ROM banks 00-1F (e.g. code in RAM)
+
+extern bool g_dbgWatch;
+void rt_dumpRecent(void);
+
+static inline void countInterp(Cpu* c) {
+  g_interpOps++;
+  if(g_dbgWatch && !c->resetWanted && c->pc < 0x8000 && !(c->k & 0x40)) {
+    printf("[watch] execution left ROM: pc %02X:%04X sp %04X\n", c->k, c->pc, c->sp);
+    rt_dumpRecent();
+    g_dbgWatch = false;
+  }
+  if(!g_interpProfile) return;
+  if(c->pc >= 0x8000 && (c->k & 0x7f) < 0x20) g_interpProfile[((c->k & 0x1f) << 15) | (c->pc & 0x7fff)]++;
+  else {
+    g_interpOutside++;
+    static uint32_t last;
+    uint32_t a = ((uint32_t) c->k << 16) | c->pc;
+    if((g_interpOutside & 0xfffff) == 0 && a != last) { printf("interp outside ROM at %06X\n", (unsigned) a); last = a; }
+  }
+}
 uint8_t* g_genDirect;
 
 // Lowest address the stack is expected to reach. Bytes in [STACK_FLOOR, SP]
@@ -49,8 +73,10 @@ void rt_idle(int masterCycles) {
 
 void rt_flush(void) {
   Snes* s = g_snes;
+  // Chunks of up to 32 master cycles keep HDMA (requested at hPos 1104 and
+  // run by dma_handleDma) inside the horizontal blank.
   while(g_cyc > 0) {
-    int n = g_cyc > 8 ? 8 : g_cyc;
+    int n = g_cyc > 32 ? 32 : g_cyc;
     dma_handleDma(s->dma, n);
     snes_runCycles(s, n);
     g_cyc -= n;
@@ -127,6 +153,7 @@ static void* gameThreadMain(void* arg) {
   g_snes = t->rt->snes;
   for(;;) {
     rt_frameCheck();
+    countInterp(g_snes->cpu);
     cpu_runOpcode(g_snes->cpu);
   }
   return NULL;
@@ -348,6 +375,7 @@ static bool runUntilReturn(Snes* s, uint16_t sp, uint64_t budget, bool frameChec
     if(frameChecks) rt_frameCheck();
     uint8_t op = snes_read(s, ((uint32_t) c->k << 16) | c->pc);
     bool interrupt = c->intWanted;
+    if(frameChecks) countInterp(c);
     cpu_runOpcode(c);
     if(!interrupt && isReturnOp(op) && c->sp > sp) return true;
   }
@@ -381,7 +409,41 @@ static int runTarget(Snes* s, const Target* t) {
   return t->gen();
 }
 
+// Debug: recent dispatches (address, SP, status) to diagnose control-flow bugs.
+#define DBG_RING 64
+static struct { uint32_t adr; uint16_t sp, spAfter; uint32_t pcAfter; int st; uint32_t frame; } g_dbgRing[DBG_RING];
+static int g_dbgPos;
+bool g_dbgWatch;  // report when execution leaves ROM
+
+void rt_dumpRecent(void) {
+  for(int i = 0; i < DBG_RING; i++) {
+    int k = (g_dbgPos + i) % DBG_RING;
+    if(!g_dbgRing[k].adr) continue;
+    printf("  dispatch %06X sp %04X -> pc %06X sp %04X status %d (frame %u)\n", (unsigned) g_dbgRing[k].adr,
+           g_dbgRing[k].sp, (unsigned) g_dbgRing[k].pcAfter, g_dbgRing[k].spAfter, g_dbgRing[k].st,
+           (unsigned) g_dbgRing[k].frame);
+  }
+}
+
+static bool dispatchInner(Runtime* rt, uint32_t adr, int* status);
+
 static bool dispatch(Runtime* rt, uint32_t adr, int* status) {
+  uint16_t sp = rt->snes->cpu->sp;
+  bool h = dispatchInner(rt, adr, status);
+  if(h && g_dbgWatch) {
+    Cpu* c = rt->snes->cpu;
+    g_dbgRing[g_dbgPos].adr = adr;
+    g_dbgRing[g_dbgPos].sp = sp;
+    g_dbgRing[g_dbgPos].spAfter = c->sp;
+    g_dbgRing[g_dbgPos].pcAfter = ((uint32_t) c->k << 16) | c->pc;
+    g_dbgRing[g_dbgPos].st = *status;
+    g_dbgRing[g_dbgPos].frame = rt->snes->frames;
+    g_dbgPos = (g_dbgPos + 1) % DBG_RING;
+  }
+  return h;
+}
+
+static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
   Snes* s = rt->snes;
   Cpu* c = s->cpu;
   Target t = {0};
@@ -511,9 +573,14 @@ int rt_call(uint32_t target) {
   return rt_jump();
 }
 
-// Service a pending interrupt at an instruction boundary (c->pc = resume point).
-static void serviceInterrupt(void) {
+// Service a pending interrupt at an instruction boundary (c->pc = resume
+// point). Returns GEN_BAIL if the handler did not return to that point (some
+// handlers never return, e.g. jumping into a reset sequence); the native code
+// must then unwind and let the interpreter continue from the current state.
+static int serviceInterrupt(void) {
   Cpu* c = g_cpu;
+  uint16_t resumePc = c->pc, resumeSp = c->sp;
+  uint8_t resumeK = c->k;
   PUSH8(c, c->k);
   PUSH16(c, c->pc);
   PUSH8(c, GETP(c));
@@ -528,29 +595,31 @@ static void serviceInterrupt(void) {
   } else {
     c->pc = R16L(0x00ffee);
   }
-  uint16_t pc = c->pc;
-  (void) pc;
-  rt_jump();  // the handler's RTI restores P, PC and the bank
+  int status = rt_jump();  // the handler's RTI restores P, PC and the bank
+  if(status == GEN_BAIL || c->pc != resumePc || c->k != resumeK || c->sp != resumeSp) return GEN_BAIL;
+  return GEN_OK;
 }
 
 static bool interruptPending(Cpu* c) {
   return c->nmiWanted || (c->irqWanted && !c->i);
 }
 
-void rt_sync(void) {
+int rt_sync(void) {
   rt_flush();
   rt_frameCheck();
-  if(interruptPending(g_cpu)) serviceInterrupt();
+  if(interruptPending(g_cpu)) return serviceInterrupt();
+  return GEN_OK;
 }
 
-void rt_wai(void) {
+int rt_wai(void) {
   Cpu* c = g_cpu;
   while(!c->nmiWanted && !c->irqWanted) {
     g_cyc += 48;
     rt_flush();
     rt_frameCheck();
   }
-  if(interruptPending(c)) serviceInterrupt();
+  if(interruptPending(c)) return serviceInterrupt();
+  return GEN_OK;
 }
 
 // ---------------------------------------------------------------------------

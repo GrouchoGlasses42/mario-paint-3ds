@@ -1,13 +1,26 @@
 # Mario Paint — native 3DS port (work in progress)
 
-A native C reimplementation of SNES *Mario Paint* targeting the New 3DS, with the
-stylus replacing the SNES Mouse. See [docs/PLAN.md](docs/PLAN.md) for the
-architecture and milestones.
+A native port of SNES *Mario Paint* to the New 3DS. The stylus replaces the
+SNES Mouse. See [docs/PLAN.md](docs/PLAN.md) for the architecture and status.
 
 This repository contains no Nintendo data. You need your own ROM dump:
-*Mario Paint (Japan, USA)*, headerless, CRC32 `38C9626C`. Graphics, samples and
-music are read from it at runtime. Never commit the ROM or anything extracted
-from it; `.gitignore` covers the usual paths.
+*Mario Paint (Japan, USA)*, headerless, CRC32 `38C9626C`. Graphics, samples,
+music and code are read from it, at runtime or at build time (`gen/`). Never
+commit or distribute the ROM, or anything generated from it: `gen/`, a
+`mariopaint.3dsx` built with `gen/`, traces, screenshots or recordings.
+`.gitignore` covers these.
+
+## How it works, in one paragraph
+
+The SNES hardware (PPU, APU, DMA) comes from [LakeSnes](https://github.com/angelo-wf/LakeSnes).
+The game's own 65816 code runs as native C. Most of it comes from a generator
+(`tools/gen`) that turns each routine into C operating on the emulated register
+file. A few routines are hand-written ports (`src/game`). Anything without a
+native version runs on the 65816 interpreter, and native code can hand back to
+it at any instruction boundary. So the game is always complete and correct,
+and coverage only affects speed (currently about 98% of executed
+instructions are native). The game's sound driver runs on LakeSnes's accurate
+SPC700/S-DSP.
 
 ## Desktop build (development)
 
@@ -15,31 +28,61 @@ Requires CMake and SDL2 (`brew install cmake sdl2`).
 
 ```
 cmake -S . -B build && cmake --build build -j
-./build/mp "Mario Paint (Japan, USA).sfc"
+tools/gen/gen.sh "Mario Paint (Japan, USA).sfc"   # optional: generate native code (~40 s)
+cmake -S . -B build && cmake --build build -j     # pick up gen/
+./build/mp "Mario Paint (Japan, USA).sfc"         # SNES Mouse (captured)
+./build/mp --touch "Mario Paint (Japan, USA).sfc" # stylus emulation: cursor follows the pointer
 ```
 
-The mouse is captured while the window has focus (Esc releases it; Esc again
-quits). F12 saves a screenshot to `scratch/`.
+Esc releases the mouse, and Esc again quits. F12 saves a screenshot to `scratch/`.
 
-Useful modes:
+### Checking correctness
 
 | Command | What it does |
 |---|---|
-| `mp --reference rom.sfc` | ROM only, no native code |
-| `mp --validate rom.sfc` | check every native call against the ROM routine; prints a per-port table at exit |
-| `mp --verify rom.sfc` | run a pure-ROM instance alongside and compare every frame |
-| `mp --only=00815B rom.sfc` / `--disable=...` | choose which ports run natively |
-| `mp --record=run.mpm rom.sfc` | record input |
-| `mp --headless --replay=run.mpm --validate --verify --shot=600 rom.sfc` | replay without a window and check everything |
+| `mp --validate rom` | every native routine call is checked against the ROM routine (snapshot, run both, compare memory and registers); mismatches are rolled back and reported |
+| `mp --verify rom` | a ROM-only instance runs alongside and frames are compared. Native timing is approximate, so this mostly shows ±1 frame skews around loading |
+| `mp --ppu=2 rom` | renders every line with both the fast and the reference PPU renderer and compares them |
+| `mp --cycles-check rom` | compares bulk cycle stepping against per-cycle stepping (bit-exact) |
+| `mp --reference rom` | ROM only, no native code |
+| `--gen-disable=ADDR,..` / `--gen-only=..` / `--disable=..` / `--only=..` | choose which generated routines or hand ports run natively |
+| `MP_WATCH=1 mp ...` | report if execution ever leaves ROM, with the recent native dispatches |
+| `MP_INTERP_PROFILE=1 mp ...` | list the most interpreted addresses (coverage gaps) |
 
-## Porting a routine
+### Headless runs, scripts and recordings
+
+```
+mp --headless --frames=3000 --shot=600,2999 rom          # screenshots to scratch/
+mp --headless --script=tests/scripts/canvas_tour.txt rom # scripted input (see src/runtime/script.h)
+mp --record=run.mpm rom / mp --replay=run.mpm rom        # record / replay input
+mp --headless --dump=1000 rom                            # memory dump; inspect with tools/memdump.py
+```
+
+## Nintendo 3DS build
+
+Requires devkitPro with `3ds-dev` (`/opt/devkitpro`).
+
+```
+make -f Makefile.3ds        # -> mariopaint.3dsx (includes gen/ if present)
+```
+
+Put `mariopaint.3dsx` in `sdmc:/3ds/` and your ROM at
+`sdmc:/3ds/mariopaint/rom.sfc`, then launch from the Homebrew Launcher. Sound
+needs `sdmc:/3ds/dspfirm.cdc` (dump it once with the DSP1 homebrew). The battery
+save is kept at `sdmc:/3ds/mariopaint/mariopaint.srm`.
+
+Controls: stylus = cursor and left button; hold L or R while touching = right
+button; START + SELECT = save and quit. The top screen shows fps and frame time.
+
+## Porting a routine by hand
 
 1. Read the routine in the disassembly (`refs/mp-disasm`, see below).
 2. Write `mp_XXXXXX()` in `src/game/bankNN.c`. Read ROM tables with `ROM8/ROM16`
    (never copy ROM data into source), WRAM with `RAM8/RAM16`, and hardware with
    `rt_read8/rt_write8`. Reproduce the registers callers depend on, or declare
    the ones they don't in the port's `ignore` mask.
-3. Add it to `src/game/ports.c` and run `--validate` over recordings that reach it.
+3. Add it to `src/game/ports.c`. Hand ports take precedence over generated
+   routines. Run `--validate` over the scripts and demos that reach it.
 
 ## Reference disassembly
 
@@ -54,5 +97,5 @@ tools/build_disasm.sh "Mario Paint (Japan, USA).sfc"   # must print OK: byte-ide
 
 ## Credits
 
-- Hardware layer: [LakeSnes](https://github.com/angelo-wf/LakeSnes) by angelo_wf (MIT), vendored in `src/snes` with an SNES Mouse device and native-code hooks added.
+- Hardware layer: [LakeSnes](https://github.com/angelo-wf/LakeSnes) by angelo_wf (MIT), vendored in `src/snes`. Added: SNES Mouse, native-code hooks, a tracer hook, a scanline renderer for modes 0/1, and bulk cycle stepping.
 - Reference: [Mario Paint Disassembly](https://github.com/Yoshifanatic1/Mario-Paint-Disassembly) by Yoshifanatic1 (GPL-3.0, not included).

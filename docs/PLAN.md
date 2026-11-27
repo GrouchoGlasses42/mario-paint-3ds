@@ -1,79 +1,79 @@
-# Mario Paint 3DS — native port plan
+# Mario Paint 3DS: native port plan and status
 
-A native C reimplementation of the SNES game logic for Nintendo 3DS, with the
-stylus replacing the SNES Mouse. **Target: New 3DS / New 2DS XL only** (804 MHz,
-extra cores). Old 3DS is out of scope for now. Graphics, samples and music are loaded at
-runtime from the user's own ROM (Japan/USA, CRC32 `38C9626C`). The repo holds no
-Nintendo data.
+A native port of SNES *Mario Paint* to the **New 3DS / New 2DS XL** (Old 3DS is
+out of scope for now), with the stylus replacing the SNES Mouse. The repository
+holds no Nintendo data: the user's ROM (Japan/USA, CRC32 `38C9626C`) supplies
+assets at runtime and code at build time.
 
-## Reference
-
-- `refs/mp-disasm`: Yoshifanatic1's disassembly (GPL-3.0, not committed).
-  `tools/build_disasm.sh <rom>` extracts the assets and reassembles it with
-  asar 1.81, then checks the result is byte-identical to the ROM. Routines we
-  understand get named in a local branch of it as we go.
-- `sp00nznet/mariopaint` (MIT): secondary reference for mouse and toolbar
-  routines.
-
-## Architecture (the approach snesrev/zelda3 proved out)
+## Architecture
 
 ```
-src/game/      native C ports of the 65816 routines, operating on a SNES-layout
-               WRAM/SRAM image with named variables (RAM map from the disasm)
-src/snes/      hardware layer from LakeSnes (MIT): PPU, DMA, and APU (SPC700 + S-DSP)
-src/platform/  sdl/ (desktop dev + verification), 3ds/ (libctru + citro3d)
-tools/         asset extraction, disasm build, verification scripts
+src/snes/       LakeSnes hardware (MIT): PPU, APU (SPC700 + S-DSP), DMA, 65816 interpreter
+src/runtime/    rt.c: dispatch, validation, interrupts, game thread; gen_rt.h: support for generated code
+src/game/       hand-written ports (readable C), registered in ports.c
+gen/            generated C for the game's routines (from the ROM, gitignored)
+src/platform/   sdl/ (desktop development and verification), 3ds/ (libctru)
+tools/gen/      tracer-driven code generator (recomp.py) and gen.sh
 ```
 
-- **Sound:** the game's own SPC700 driver and samples run on LakeSnes's
-  cycle-accurate SPC700/S-DSP. This avoids the Snes9x-3DS sound problems, and it
-  plays the original music exactly without rewriting the sound engine. On 3DS it
-  runs on its own thread on one of the New 3DS's extra cores.
-- **Graphics:** a software PPU renders into a 256×224 buffer that is uploaded
-  as a texture. The renderer reads a per-frame snapshot (VRAM, CGRAM, OAM, plus a
-  per-scanline log of register changes such as windows and BG2 scroll), so a
-  citro3d backend can be added later and checked pixel-for-pixel against the
-  software one on the device itself. It is only needed if profiling says so.
-- **Input:** the stylus position is written directly as the cursor position
-  (WRAM `$04DC/$04DE`), and touch down/up maps to the left button. The game's
-  delta-integrating mouse code is bypassed. The bottom screen (320×240) shows the
-  SNES frame 1:1 at offset (32, 8), so the stylus maps pixel-for-pixel.
-- **Saving:** 32 KB battery SRAM is kept as a file on the SD card.
+**Execution model.** The 65816 register file and memory are emulated, so
+native code and the interpreter can be mixed at any instruction boundary:
 
-## Correctness: lockstep verification (desktop only)
+- When the CPU reaches a routine with a native version, it runs: a hand port
+  first, otherwise a generated variant for the current M/X register widths.
+- Generated routines perform their own RTS/RTL/RTI. When unsure (an unknown
+  jump target, a stack trick, an unexpected M/X state, an interrupt handler that
+  never returns) they *bail*: unwind with the PC set, and the interpreter
+  continues from exactly that state.
+- Native code accumulates estimated cycles (measured per instruction by the
+  tracer). They are flushed to the hardware before I/O and at loop back-edges
+  and calls, where interrupts are serviced and frames are handed to the frontend.
+- The game runs on its own thread, which hands each frame to the frontend at
+  vblank start.
 
-The desktop build can run the original ROM on LakeSnes's 65816 core next to the
-native code and compare WRAM, VRAM, CGRAM, OAM, DMA registers and the APU ports,
-reporting the exact differing addresses. Scripted input recordings
-(title → canvas → each tool → music composer → fly-swatting minigame → animation)
-are replayed through both. A routine counts as ported when every recording stays
-in sync.
+**Sound.** The game's SPC700 driver runs on LakeSnes's cycle-accurate
+SPC700/S-DSP, so the original music plays exactly.
 
-Two checks run on the desktop:
+**Graphics.** LakeSnes PPU, with a scanline renderer for modes 0/1 (what the
+game uses) that is checked pixel-exact against the per-pixel renderer.
 
-- `--validate` (primary): every call to a native routine is snapshotted. The
-  ROM routine then runs on a copy, and memory plus CPU registers are compared on
-  return. On a mismatch the call is rolled back and the ROM routine runs instead,
-  so the session continues correctly. The report names the exact address.
-- `--verify`: a pure-ROM instance runs alongside, and the two are compared every
-  frame. Native code costs no emulated cycles, so multi-frame work can land a
-  frame early; only divergences that last 4 frames, or recur more than 3 times
-  within 120 frames, count as failures.
+**Input (touch).** At each frame boundary the stylus position is written to the
+game's cursor variables ($04DC/$04DE) and touch maps to the left button. The
+bottom screen shows the SNES picture 1:1 at (32, 8).
 
-While the port is incomplete, the desktop build runs hybrid. Routines not yet
-ported execute on the emulated CPU, so the game is playable from day one and
-coverage grows routine by routine. The 3DS build drops the CPU core once
-coverage reaches 100%.
+## Correctness
+
+- `--validate` (authoritative): each native call is snapshotted, the ROM routine
+  is run on a copy, and memory plus registers are compared. Calls whose timing
+  legitimately differs (interrupts, frame handoffs, bails) are counted as
+  unchecked.
+- `--verify`: a ROM-only instance runs in lockstep and frames are compared when
+  both CPUs are at the same instruction with the same registers. Native timing
+  is approximate (about 0.2% drift during boot), so the remaining differences are
+  ±1-frame skews around loading. One consequence: the title-screen demos, which
+  are NMI-synchronised, drift relative to the original.
+
+Status (desktop): canvas tour plus 40,000 frames of demos: 257 generated
+variants reached, all validated against the ROM (about 154k checked calls); 98.5%
+of executed instructions native. Fast PPU 0 differences over 700k lines;
+bulk cycle stepping bit-exact.
 
 ## Milestones
 
-1. ~~Desktop skeleton~~ (done): load the ROM, LakeSnes hardware layer, SDL frontend, hybrid
-   CPU fallback, lockstep checker, input recording and replay.
-2. Port the frame loop, NMI/IRQ handlers, DMA queue, OAM and mouse/input
-   routines; add stylus-style absolute cursor input.
-3. Port the paint mode: canvas, tools, palette, stamps, undo, save/load.
-4. Port the music composer, animation mode, fly-swatting minigame, and the
-   title screen with its demos.
-5. 3DS frontend: render the frame on the bottom screen, touch input, audio
-   thread, SD save.
-6. 3DS-specific polish: top-screen use, a better UI for touch, and profiling.
+1. ~~Desktop skeleton, validation, lockstep~~
+2. ~~Code generator, hybrid runtime, tracer, scripted input~~
+3. ~~3DS frontend: bottom-screen video, touch, NDSP audio, SD save~~
+4. ~~Performance: scanline PPU, bulk cycle stepping~~ (desktop: about 1,700 fps on the canvas tour)
+5. **Next: on-device testing** (frame time on New 3DS, audio, touch feel).
+6. Coverage: scripts for every mode (music composer, animation, coloring book,
+   fly-swatting minigame, save/load) and a regenerated trace; hand ports for key
+   routines (input, cursor) replacing generated ones over time.
+7. 3DS polish: top-screen use, stroke smoothing for fast stylus moves, menus,
+   possibly the APU on a second core.
+
+## Known differences from the original
+
+- Native code timing is approximate: events near loading transitions can shift
+  by a frame, and the title demos drift.
+- Touch input bypasses mouse acceleration; fast strokes draw dots, as a fast
+  mouse does on the original.

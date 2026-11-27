@@ -259,7 +259,9 @@ class Program:
                     go(nxt, label=False)
             elif mn in ('JMP', 'JML') and i.mode in ('abs', 'abl'):
                 t = (i.addr & 0xFF0000) | i.operand if i.mode == 'abs' else i.operand
-                if t in self.entries and t != f.entry:
+                # A jump into another bank changes the program bank register:
+                # always a tail call, so the callee runs with the right K.
+                if (t in self.entries and t != f.entry) or (t >> 16) != (addr >> 16):
                     self.add_entry(t, m, x)
                 else:
                     go(t)
@@ -446,7 +448,7 @@ class Emitter:
             else:
                 act = []
                 if backward:
-                    act.append(f"c->pc = {hx(t & 0xFFFF)}; rt_sync();")
+                    act.append(f"c->pc = {hx(t & 0xFFFF)}; if(rt_sync()) return GEN_BAIL;")
                 act.append(f"goto {self.lbl(t, m, x)};")
             if cond is None:
                 return c + act, None
@@ -609,10 +611,10 @@ class Emitter:
         # ---- control flow
         if mn in ('JMP', 'JML') and md in ('abs', 'abl'):
             t = (i.addr & 0xFF0000) | i.operand if md == 'abs' else i.operand
-            if t in self.prog.entries and t != f.entry:
+            if (t in self.prog.entries and t != f.entry) or (t >> 16) != (i.addr >> 16):
                 return c + self.tail(f, t, m, x), None
             back = t <= i.addr
-            pre = [f"c->pc = {hx(t & 0xFFFF)}; rt_sync();"] if back else []
+            pre = [f"c->pc = {hx(t & 0xFFFF)}; if(rt_sync()) return GEN_BAIL;"] if back else []
             return c + pre + [f"goto {self.lbl(t, m, x)};"], None
         if mn in ('JMP', 'JML'):
             if md == 'absi':
@@ -629,13 +631,13 @@ class Emitter:
             for t in sorted(self.prog.trace.edges.get(i.addr, ())):
                 if (t, m, x) in f.nodes and not (t in self.prog.entries and t != f.entry):
                     cases.append(f"if(c->k == {hx(t >> 16, 2)} && c->pc == {hx(t & 0xFFFF)}) "
-                                 f"{{ rt_sync(); goto {self.lbl(t, m, x)}; }}")
+                                 f"{{ if(rt_sync()) return GEN_BAIL; goto {self.lbl(t, m, x)}; }}")
             lines += cases + ["return rt_jump();"]
             return lines, None
         if mn in ('JSR', 'JSL'):
             ret_pc = nxt & 0xFFFF
             post = self.prog.post_call_state(nxt, m, x)
-            lines = c + [f"c->pc = {hx(pc)}; rt_sync();"]
+            lines = c + [f"c->pc = {hx(pc)}; if(rt_sync()) return GEN_BAIL;"]
             if mn == 'JSL':
                 t = i.operand
                 lines.append(f"PUSH8(c, c->k); PUSH16(c, {hx((pc + 3) & 0xFFFF)}); c->k = {hx(t >> 16, 2)};")
@@ -669,10 +671,10 @@ class Emitter:
                 f"c->db = {hx(dst, 2)};",
                 f"for(;;) {{ W8(({hx(dst, 2)} << 16) | c->y, R8(({hx(srcb, 2)} << 16) | c->x)); "
                 f"c->a--; c->x {step}= 1; c->y {step}= 1; {mask} CYC(56); "
-                f"if(c->a == 0xffff) break; c->pc = {hx(pc)}; rt_sync(); }}",
+                f"if(c->a == 0xffff) break; c->pc = {hx(pc)}; if(rt_sync()) return GEN_BAIL; }}",
             ], fall
         if mn == 'WAI':
-            return c + [f"c->pc = {hx(nxt & 0xFFFF)}; rt_wai();"], fall
+            return c + [f"c->pc = {hx(nxt & 0xFFFF)}; if(rt_wai()) return GEN_BAIL;"], fall
         # BRK, COP, STP, WDM, XCE: leave to the interpreter.
         return bail_here(), None
 
