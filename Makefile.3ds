@@ -1,5 +1,7 @@
 # Nintendo 3DS build (devkitARM + libctru).
 #   make -f Makefile.3ds            -> mariopaint.3dsx
+#   make -f Makefile.3ds cia        -> mariopaint.cia (needs makerom and bannertool,
+#                                      on PATH or built in .tools/, see README)
 # Generated code in gen/ (from your ROM, see tools/gen) is linked in when
 # present; without it the game runs on the interpreter + hand ports. A build
 # containing gen/ is derived from your ROM: keep it for personal use.
@@ -8,6 +10,12 @@ DEVKITARM ?= $(DEVKITPRO)/devkitARM
 PREFIX    := $(DEVKITARM)/bin/arm-none-eabi-
 CC        := $(PREFIX)gcc
 TOOLS     := $(DEVKITPRO)/tools/bin
+MAKEROM    ?= $(firstword $(wildcard .tools/Project_CTR/makerom/bin/makerom) makerom)
+BANNERTOOL ?= $(firstword $(wildcard .tools/3ds-bannertool/build/bannertool) bannertool)
+RES        := res/3ds
+APP_TITLE  := Mario Paint
+APP_DESC   := Native port - needs your own ROM
+APP_AUTHOR := homebrew
 
 TARGET := mariopaint
 BUILD  := build3ds
@@ -46,17 +54,31 @@ $(BUILD)/$(TARGET).elf: $(OBJ)
 	@echo linking $@
 	@$(CC) $(LDFLAGS) $^ $(LIBS) -o $@
 
-$(BUILD)/$(TARGET).smdh:
+$(BUILD)/$(TARGET).smdh: $(RES)/icon.png
 	@mkdir -p $(BUILD)
-	@$(TOOLS)/smdhtool --create "Mario Paint native port" "WIP native port - needs your own ROM" "homebrew" \
-	  $(DEVKITPRO)/libctru/default_icon.png $@
+	@$(TOOLS)/smdhtool --create "$(APP_TITLE)" "$(APP_DESC)" "$(APP_AUTHOR)" $< $@
 
 $(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh
 	@$(TOOLS)/3dsxtool $< $@ --smdh=$(BUILD)/$(TARGET).smdh
 	@echo built $@
 
+cia: $(TARGET).cia
+
+$(BUILD)/banner.bnr: $(RES)/banner.png $(RES)/banner.wav
+	@mkdir -p $(BUILD)
+	@$(BANNERTOOL) makebanner -i $(RES)/banner.png -a $(RES)/banner.wav -o $@
+
+$(BUILD)/icon.icn: $(RES)/icon.png
+	@mkdir -p $(BUILD)
+	@$(BANNERTOOL) makesmdh -s "$(APP_TITLE)" -l "$(APP_DESC)" -p "$(APP_AUTHOR)" -i $< -o $@
+
+$(TARGET).cia: $(BUILD)/$(TARGET).elf $(BUILD)/banner.bnr $(BUILD)/icon.icn $(RES)/app.rsf
+	@$(MAKEROM) -f cia -o $@ -target t -exefslogo -elf $(BUILD)/$(TARGET).elf -rsf $(RES)/app.rsf \
+	  -icon $(BUILD)/icon.icn -banner $(BUILD)/banner.bnr
+	@echo built $@
+
 clean:
-	rm -rf $(BUILD) $(TARGET).3dsx
+	rm -rf $(BUILD) $(TARGET).3dsx $(TARGET).cia
 
 -include $(OBJ:.o=.d)
-.PHONY: all clean
+.PHONY: all cia clean

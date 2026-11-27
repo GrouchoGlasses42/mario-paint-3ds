@@ -12,6 +12,7 @@
 # Build output
 /build/
 *.3dsx
+*.cia
 *.smdh
 *.elf
 .DS_Store

@@ -71,6 +71,26 @@ Put `mariopaint.3dsx` in `sdmc:/3ds/` and your ROM at
 needs `sdmc:/3ds/dspfirm.cdc` (dump it once with the DSP1 homebrew). The battery
 save is kept at `sdmc:/3ds/mariopaint/mariopaint.srm`.
 
+### CIA (installable from the HOME Menu)
+
+The CIA runs at 804 MHz with the L2 cache and the 124 MB memory mode enabled.
+It needs [makerom](https://github.com/3DSGuy/Project_CTR) and
+[bannertool](https://github.com/carstene1ns/3ds-bannertool), either on `PATH` or
+built in `.tools/`:
+
+```
+git clone --depth 1 https://github.com/3DSGuy/Project_CTR .tools/Project_CTR
+make -C .tools/Project_CTR/makerom deps && make -C .tools/Project_CTR/makerom
+git clone --depth 1 https://github.com/carstene1ns/3ds-bannertool .tools/3ds-bannertool
+cmake -S .tools/3ds-bannertool -B .tools/3ds-bannertool/build -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build .tools/3ds-bannertool/build
+make -f Makefile.3ds cia    # -> mariopaint.cia
+```
+
+Install it with FBI. The ROM and save live in the same SD folder as for the
+3dsx. The icon and banner are original artwork (`tools/make_3ds_art.py`). Like
+the 3dsx, a CIA built with `gen/` is for personal use only.
+
 Controls: stylus = cursor and left button; hold L or R while touching = right
 button; START + SELECT = save and quit. The top screen shows fps and frame time.
 
