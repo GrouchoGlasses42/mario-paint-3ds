@@ -18,6 +18,7 @@
 //   --script=FILE      scripted input (see src/runtime/script.h); ends the run when done
 //   --ui               (headless) run the 3DS interface: input goes through the side
 //                      buttons (script: uitap), screenshots show both 3DS screens
+//   --wav=FILE,A,B     (headless) write the sound of frames A..B to a WAV file
 //   --strokes=MODE     freehand strokes: connected, dotted (the original's look) or
 //                      original (game untouched; default except with --touch)
 // Headless
@@ -31,7 +32,9 @@
 //
 // Keys: Esc quit, F12 screenshot, Z/X/A/S/Enter/RShift/arrows/D/C = port-2 pad.
 // The mouse is captured while the window has focus; Esc releases it first.
+#ifndef MP_NO_SDL  // built without SDL2: --headless only (the build kit's generator runs)
 #include <SDL.h>
+#endif
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
@@ -59,6 +62,8 @@
 typedef struct Options {
   const char* rom;
   bool reference, validate, validateAll, verify, headless, touch, cyclesCheck, renderThread, audioHash, ui;
+  const char* wavOut;
+  long wavFrom, wavTo;
   const char* disable;
   const char* only;
   const char* genDisable;
@@ -124,6 +129,11 @@ static void parseArgs(int argc, char** argv, Options* o) {
     else if((v = OPT("--replay"))) o->replay = v;
     else if((v = OPT("--script"))) o->script = v;
     else if((v = OPT("--strokes"))) o->strokes = v;
+    else if((v = OPT("--wav"))) {  // --wav=FILE,FROM,TO: record the sound of frames FROM..TO
+      static char path[512];
+      long a = 0, b = 0;
+      if(sscanf(v, "%511[^,],%ld,%ld", path, &a, &b) == 3) { o->wavOut = path; o->wavFrom = a; o->wavTo = b; }
+    }
     else if((v = OPT("--trace"))) o->trace = v;
     else if((v = OPT("--out"))) o->out = v;
     else if((v = OPT("--sram"))) o->sram = v;
@@ -267,6 +277,7 @@ static void applyInput(Runtime* rt, const MovieFrame* fr) {
   rt_setInput(rt, fr->dx, fr->dy, fr->buttons & MOVIE_ABSOLUTE, fr->buttons & 1, fr->buttons & 2, fr->pad);
 }
 
+#ifndef MP_NO_SDL
 static int padBit(SDL_Keycode k) {
   switch(k) {
     case SDLK_z: return 0;       // B
@@ -284,6 +295,7 @@ static int padBit(SDL_Keycode k) {
     default: return -1;
   }
 }
+#endif
 
 static void loadSram(Snes* s, const char* path) {
   int size;
@@ -378,6 +390,9 @@ int main(int argc, char** argv) {
   Script* script = NULL;
   if(o.script && !(script = script_load(o.script))) { fprintf(stderr, "cannot load script %s\n", o.script); return 1; }
 
+#ifdef MP_NO_SDL
+  if(!o.headless) { fprintf(stderr, "this build has no SDL2: use --headless\n"); return 1; }
+#else
   SDL_Window* win = NULL;
   SDL_Renderer* ren = NULL;
   SDL_Texture* tex = NULL;
@@ -401,11 +416,15 @@ int main(int argc, char** argv) {
     if(!o.touch) SDL_SetRelativeMouseMode(SDL_TRUE);
   }
 
-  bool running = true, captured = !o.headless && !o.touch;
+#endif
+  bool running = true;
+#ifndef MP_NO_SDL
+  bool captured = !o.headless && !o.touch;
   int accDx = 0, accDy = 0;  // host mouse motion, in window pixels
   uint8_t buttons = 0;
   uint16_t pad = 0;
   uint64_t perfFreq = SDL_GetPerformanceFrequency(), next = SDL_GetPerformanceCounter();
+#endif
   long frame = 0;
   int verifyFailures = 0;
   // Native code costs no emulated cycles, so at a frame boundary the main
@@ -417,6 +436,7 @@ int main(int argc, char** argv) {
   while(running) {
     if(o.frames >= 0 && frame >= o.frames) break;
     MovieFrame fr = {0};
+#ifndef MP_NO_SDL
     if(!o.headless) {
       SDL_Event e;
       bool shot = false;
@@ -463,6 +483,7 @@ int main(int argc, char** argv) {
         fr.buttons |= MOVIE_ABSOLUTE;
       }
     }
+#endif
     if(script) {
       const char* shotName;
       if(!script_step(script, main_->snes, &fr, &shotName) && o.frames < 0) break;
@@ -577,6 +598,26 @@ int main(int argc, char** argv) {
       free(a);
       free(b);
     }
+    if(o.wavOut && o.headless && frame >= o.wavFrom && frame <= o.wavTo) {
+      static SongRec wrec;
+      static int16_t ws[540 * 2];
+      int n = (frame & 1) ? 533 : 532;
+      snes_setSamples(main_->snes, ws, n);
+      songrec_append(&wrec, ws, n);
+      if(frame == o.wavTo) {
+        FILE* f = fopen(o.wavOut, "wb");
+        if(f) {
+          uint32_t bytes = (uint32_t) wrec.frames * 4, rate = 32000, br = rate * 4, sz = 36 + bytes, fmt = 16;
+          uint16_t pcm = 1, ch = 2, align = 4, bits = 16;
+          fwrite("RIFF", 1, 4, f); fwrite(&sz, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fmt, 4, 1, f);
+          fwrite(&pcm, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&rate, 4, 1, f); fwrite(&br, 4, 1, f);
+          fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&bytes, 4, 1, f);
+          fwrite(wrec.data, 4, wrec.frames, f);
+          fclose(f);
+          printf("wav: %s (%.2f s)\n", o.wavOut, wrec.frames / 32000.0);
+        }
+      }
+    }
     if(o.audioHash && o.headless) {
       // hash of the sound output (checks that APU changes keep it bit-exact)
       static int16_t samples[534 * 2];
@@ -589,6 +630,7 @@ int main(int argc, char** argv) {
       if(o.shots[i] == frame) screenshot(&o, main_->snes, o.reference ? "ref" : "hyb", (uint32_t) frame);
     frame++;
 
+#ifndef MP_NO_SDL
     if(!o.headless) {
       snes_setPixels(main_->snes, pixels);
       SDL_UpdateTexture(tex, NULL, pixels, 2048);
@@ -608,6 +650,7 @@ int main(int argc, char** argv) {
       if(now < next) SDL_Delay((Uint32) ((next - now) * 1000 / perfFreq));
       else if(now - next > perfFreq / 10) next = now;
     }
+#endif
   }
 
   printf("ran %ld frames\n", frame);
@@ -648,7 +691,9 @@ int main(int argc, char** argv) {
   movie_close(&rec);
   movie_close(&play);
   script_free(script);
+#ifndef MP_NO_SDL
   if(!o.headless) SDL_Quit();
+#endif
   if(o.audioHash) printf("audio hash: %016llx\n", (unsigned long long) audioHashVal);
   render_stop(g_render);
   rt_destroy(main_);

@@ -13,6 +13,11 @@ TOOLS     := $(DEVKITPRO)/tools/bin
 MAKEROM    ?= $(firstword $(wildcard .tools/Project_CTR/makerom/bin/makerom) makerom)
 BANNERTOOL ?= $(firstword $(wildcard .tools/3ds-bannertool/build/bannertool) bannertool)
 RES        := res/3ds
+# art made from your ROM / your logo (tools/make_rom_assets.py) if present
+LOCAL      := res/3ds/local
+ICON_PNG   := $(firstword $(wildcard $(LOCAL)/icon.png) $(RES)/icon.png)
+BANNER_PNG := $(firstword $(wildcard $(LOCAL)/banner.png) $(RES)/banner.png)
+BANNER_WAV := $(firstword $(wildcard $(LOCAL)/banner.wav) $(RES)/banner.wav)
 APP_TITLE  := Mario Paint
 APP_DESC   := Native port - needs your own ROM
 APP_AUTHOR := homebrew
@@ -59,7 +64,7 @@ $(BUILD)/$(TARGET).elf: $(OBJ)
 	@echo linking $@
 	@$(CC) $(LDFLAGS) $^ $(LIBS) -o $@
 
-$(BUILD)/$(TARGET).smdh: $(RES)/icon.png
+$(BUILD)/$(TARGET).smdh: $(ICON_PNG)
 	@mkdir -p $(BUILD)
 	@$(TOOLS)/smdhtool --create "$(APP_TITLE)" "$(APP_DESC)" "$(APP_AUTHOR)" $< $@
 
@@ -69,11 +74,11 @@ $(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh
 
 cia: $(TARGET).cia
 
-$(BUILD)/banner.bnr: $(RES)/banner.png $(RES)/banner.wav
+$(BUILD)/banner.bnr: $(BANNER_PNG) $(BANNER_WAV)
 	@mkdir -p $(BUILD)
-	@$(BANNERTOOL) makebanner -i $(RES)/banner.png -a $(RES)/banner.wav -o $@
+	@$(BANNERTOOL) makebanner -i $(BANNER_PNG) -a $(BANNER_WAV) -o $@
 
-$(BUILD)/icon.icn: $(RES)/icon.png
+$(BUILD)/icon.icn: $(ICON_PNG)
 	@mkdir -p $(BUILD)
 	@$(BANNERTOOL) makesmdh -s "$(APP_TITLE)" -l "$(APP_DESC)" -p "$(APP_AUTHOR)" -i $< -o $@
 

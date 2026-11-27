@@ -28,3 +28,4 @@ __pycache__/
 /build-prof/
 *.dmp
 dspfirm.cdc
+/res/3ds/local/

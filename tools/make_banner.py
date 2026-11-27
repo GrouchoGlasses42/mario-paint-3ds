@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Home-menu banner (256x128) from a logo image you provide (it is Nintendo's
+art: keep it in res/3ds/local/, which is gitignored).
+
+  tools/make_banner.py <logo.png> <banner.png> [--erase x0,y0,x1,y1 ...]
+
+Regions to erase (to transparent) are fractions of the logo's width/height;
+the defaults remove the Japanese characters from the Japanese Mario Paint
+logo. The logo is then trimmed to its visible pixels and scaled to fit
+(smoothly, it is not pixel art).
+"""
+import struct, sys, zlib
+
+# Japanese Mario Paint logo: regions with the katakana (fractions of the image)
+DEFAULT_ERASE = []
+
+
+def read_png(path):
+    data = open(path, 'rb').read()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        sys.exit(f'{path}: not a PNG file (save the image itself, not the web page)')
+    pos, idat, plte, trns = 8, b'', None, None
+    while pos < len(data):
+        n, t = struct.unpack('>I4s', data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if t == b'IHDR':
+            w, h, depth, ctype, _, _, interlace = struct.unpack('>IIBBBBB', body)
+        elif t == b'PLTE':
+            plte = body
+        elif t == b'tRNS':
+            trns = body
+        elif t == b'IDAT':
+            idat += body
+        pos += 12 + n
+    if depth != 8 or interlace:
+        sys.exit(f'{path}: only 8-bit non-interlaced PNGs are supported')
+    bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    raw, stride = zlib.decompress(idat), w * bpp
+    prev, px = bytearray(stride), []
+    for y in range(h):
+        f = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if f == 1: line[i] = (line[i] + a) & 255
+            elif f == 2: line[i] = (line[i] + b) & 255
+            elif f == 3: line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        for x in range(w):
+            q = line[x * bpp:(x + 1) * bpp]
+            if ctype == 6: px.append(tuple(q))
+            elif ctype == 2: px.append((q[0], q[1], q[2], 255))
+            elif ctype == 0: px.append((q[0], q[0], q[0], 255))
+            elif ctype == 4: px.append((q[0], q[0], q[0], q[1]))
+            else:
+                i = q[0]
+                alpha = trns[i] if trns and i < len(trns) else 255
+                px.append((plte[i * 3], plte[i * 3 + 1], plte[i * 3 + 2], alpha))
+        prev = line
+    return w, h, px
+
+
+def write_png(path, w, h, px):
+    raw = b''.join(b'\0' + bytes(c for p in px[y * w:(y + 1) * w] for c in p) for y in range(h))
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
+                           chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) < 2:
+        sys.exit(__doc__)
+    src, dst, erase = args[0], args[1], list(DEFAULT_ERASE)
+    if '--erase' in args:
+        erase = [tuple(map(float, r.split(','))) for r in args[args.index('--erase') + 1:]]
+    w, h, px = read_png(src)
+    for (fx0, fy0, fx1, fy1) in erase:
+        for y in range(int(fy0 * h), int(fy1 * h)):
+            for x in range(int(fx0 * w), int(fx1 * w)):
+                px[y * w + x] = (0, 0, 0, 0)
+    # trim to visible pixels
+    vis = [(x, y) for y in range(h) for x in range(w) if px[y * w + x][3] > 16]
+    if not vis:
+        sys.exit('the logo is empty after erasing')
+    x0, x1 = min(v[0] for v in vis), max(v[0] for v in vis)
+    y0, y1 = min(v[1] for v in vis), max(v[1] for v in vis)
+    cw, ch = x1 - x0 + 1, y1 - y0 + 1
+    BW, BH, M = 256, 128, 8
+    s = min((BW - 2 * M) / cw, (BH - 2 * M) / ch)
+    tw, th = max(1, int(cw * s)), max(1, int(ch * s))
+    out = [(0, 0, 0, 0)] * (BW * BH)
+    ox, oy = (BW - tw) // 2, (BH - th) // 2
+    for y in range(th):
+        for x in range(tw):
+            # box filter over the source area (alpha weighted)
+            sx0, sx1 = x0 + int(x / s), x0 + max(int((x + 1) / s), int(x / s) + 1)
+            sy0, sy1 = y0 + int(y / s), y0 + max(int((y + 1) / s), int(y / s) + 1)
+            r = g = b = a = n = 0
+            for yy in range(sy0, min(sy1, y1 + 1)):
+                for xx in range(sx0, min(sx1, x1 + 1)):
+                    p = px[yy * w + xx]
+                    r += p[0] * p[3]; g += p[1] * p[3]; b += p[2] * p[3]; a += p[3]; n += 1
+            out[(oy + y) * BW + ox + x] = (r // a, g // a, b // a, a // n) if a else (0, 0, 0, 0)
+    write_png(dst, BW, BH, out)
+    print(f'banner.png: logo {cw}x{ch} -> {tw}x{th}')
+
+
+if __name__ == '__main__':
+    main()

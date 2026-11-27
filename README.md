@@ -1,4 +1,4 @@
-# Mario Paint — native 3DS port (work in progress)
+# Mario Paint — native 3DS port
 
 A native port of SNES *Mario Paint* to the New 3DS. The stylus replaces the
 SNES Mouse. See [docs/PLAN.md](docs/PLAN.md) for the architecture and status.
@@ -24,7 +24,8 @@ SPC700/S-DSP.
 
 ## Desktop build (development)
 
-Requires CMake and SDL2 (`brew install cmake sdl2`).
+Requires CMake and SDL2 (`brew install cmake sdl2`; without SDL2 the tool is
+built headless only).
 
 ```
 cmake -S . -B build && cmake --build build -j
@@ -61,69 +62,90 @@ mp --record=run.mpm rom / mp --replay=run.mpm rom        # record / replay input
 mp --headless --dump=1000 rom                            # memory dump; inspect with tools/memdump.py
 ```
 
-## Nintendo 3DS build
+## Nintendo 3DS: one-step build
 
-Requires devkitPro with `3ds-dev` (`/opt/devkitpro`).
-
-```
-make -f Makefile.3ds        # -> mariopaint.3dsx (includes gen/ if present)
-```
-
-Put `mariopaint.3dsx` in `sdmc:/3ds/` and your ROM at
-`sdmc:/3ds/mariopaint/rom.sfc`, then launch from the Homebrew Launcher. Sound
-needs `sdmc:/3ds/dspfirm.cdc` (dump it once with the DSP1 homebrew). The battery
-save is kept at `sdmc:/3ds/mariopaint/mariopaint.srm`.
-
-### CIA (installable from the HOME Menu)
-
-The CIA runs at 804 MHz with the L2 cache and the 124 MB memory mode enabled.
-It needs [makerom](https://github.com/3DSGuy/Project_CTR) and
-[bannertool](https://github.com/carstene1ns/3ds-bannertool), either on `PATH` or
-built in `.tools/`:
+You need your own ROM dump and, on your computer: git, cmake, python3, a C/C++
+compiler, make, and [devkitPro](https://devkitpro.org/wiki/Getting_Started)
+with the `3ds-dev` package. Then:
 
 ```
-git clone --depth 1 https://github.com/3DSGuy/Project_CTR .tools/Project_CTR
-make -C .tools/Project_CTR/makerom deps && make -C .tools/Project_CTR/makerom
-git clone --depth 1 https://github.com/carstene1ns/3ds-bannertool .tools/3ds-bannertool
-# clang rejects one line of it (an initialised variable-length array):
-sed -i '' 's/u8 pad\[padLength\] = {0};/u8 pad[4] = {0};/' .tools/3ds-bannertool/source/3ds/lz11.cpp
-cmake -S .tools/3ds-bannertool -B .tools/3ds-bannertool/build -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-cmake --build .tools/3ds-bannertool/build
-make -f Makefile.3ds cia    # -> mariopaint.cia
+tools/build_cia.sh "Mario Paint (Japan, USA).sfc"
 ```
 
-Install it with FBI. The ROM and save live in the same SD folder as for the
-3dsx. The icon and banner are original artwork (`tools/make_3ds_art.py`). Like
-the 3dsx, a CIA built with `gen/` is for personal use only.
+It checks the ROM (a 512-byte copier header is fine), builds the desktop tool,
+generates the native code from your ROM, makes the home-menu icon (the game's
+cursor) and jingle (the opening of the title music) from your ROM, builds
+makerom and bannertool if needed, and produces `mariopaint.cia` (install with
+FBI) and `mariopaint.3dsx` (Homebrew Launcher). About a minute and a half. The
+files contain code and art made from your ROM: keep them for yourself.
 
-Controls: stylus = cursor and left button, drawing connected strokes; hold L or
-R = the other stroke style (dotted is how the original draws when the mouse
-moves fast); hold the
-D-pad or A/B/X/Y while touching = right button; START + SELECT = save and quit.
+**Banner logo (optional).** Save the Japanese *Mario Paint* logo as
+`res/3ds/local/logo.png` before building, and the banner uses it, with the
+Japanese characters removed (`tools/make_banner.py`). That folder is
+gitignored. Without it the banner is the original artwork in `res/3ds`.
 
-The bottom screen keeps the picture at 1:1. In the left strip, LINES/DOTS sets
-the stroke style (holding L or R swaps it while held) and ZOOM sets the
-top-screen magnification (3x/4x/6x). The button in the right strip:
+On the SD card: your ROM at `sdmc:/3ds/mariopaint/rom.sfc`, and
+`sdmc:/3ds/dspfirm.cdc` for sound (dump it once with the DSP1 homebrew). The
+CIA runs at 804 MHz with the L2 cache and the 124 MB memory mode.
 
-- **SAVE PHOTO** saves the picture as a photo (`sdmc:/DCIM/100NIN03/HNI_####.JPG`,
-  640x480 with the picture at 2x), for the 3DS Camera app's album.
-- In the music composer it becomes **SAVE SONG**: it plays the song from the
-  start (pressing the game's PLAY) and records it until it ends, plus a second
-  for the last notes. It is saved twice: `sdmc:/3ds/mariopaint/songs/SONG_####.WAV`
-  (32 kHz, 16-bit stereo) and `sdmc:/Music/Mario Paint/SONG_####.MP3` (160 kbps,
-  for the 3DS Sound app). Press it again (REC/STOP) to stop early, e.g. with
-  LOOP on.
+### Controls
 
-The rest of the side strips belongs to the game, so the canvas edges are easy
-to reach.
+| | |
+|---|---|
+| Stylus | cursor and left button; draws connected strokes |
+| L / R (hold) | the other stroke style (dotted is how the original draws when the mouse moves fast) |
+| D-pad / A / B / X / Y (hold) + stylus | right button |
+| ZL | undo (the dog) |
+| ZR | eraser, or back to the last tool |
+| C-stick | look around in the top-screen magnifier (touching the canvas recentres it) |
+| START | menu: resume, save slots, settings, about, save and quit |
+| B | back, in menus |
+| START + SELECT | save and quit |
 
-The top screen shows a magnified view around the cursor, the current tool and
-colours, stroke style (it turns yellow while L/R is held) and fps. With
-`sdmc:/3ds/mariopaint/debug-shots` present, both screens are saved as BMP files
-every 10 seconds, and one photo and a 5-second recording are saved
-automatically (emulator testing). The top screen shows fps and frame time.
-Each launch writes `sdmc:/3ds/mariopaint/log.txt` (startup steps, then fps
-once per second): include it when reporting a problem.
+The bottom screen keeps the picture at 1:1. The side strips (swapped in
+left-handed mode):
+
+- **LINES / DOTS**: stroke style (L/R swaps it while held).
+- **ZOOM**: top-screen magnification, 3x/4x/6x.
+- **SAVE PHOTO**: the picture as a photo, `sdmc:/DCIM/100NIN03/HNI_####.JPG`
+  (640x480, the picture at 2x), for the 3DS Camera app's album. In the music
+  composer it is **SAVE SONG**: it plays the song from the start (pressing the
+  game's PLAY) and records it until it ends, plus a second for the last notes,
+  as `sdmc:/3ds/mariopaint/songs/SONG_####.WAV` (32 kHz, 16-bit stereo) and
+  `sdmc:/Music/Mario Paint/SONG_####.MP3` (160 kbps, for the 3DS Sound app).
+  Press it again (REC/STOP) to stop early, e.g. with LOOP on.
+- **SLOT**: five save slots, each a separate battery save with a thumbnail.
+  Loading one restarts the game with it (after a warning: anything not saved
+  in the game is lost).
+
+The rest of the strips belongs to the game, so the canvas edges are easy to
+reach. The top screen shows a magnified view around the cursor, the tool,
+colours, stroke style (yellow while L/R is held), zoom, slot and fps.
+
+**Settings** (START > Settings, kept in `settings.ini`): default stroke style,
+zoom, volume, left/right-handed, fps line.
+
+### Files
+
+In `sdmc:/3ds/mariopaint/`: `rom.sfc`, `slot1.srm` ... `slot5.srm` (battery
+saves, written via a temporary file so a power loss never corrupts them, and
+on sleep/HOME/exit), `slotN.thm` (thumbnails), `settings.ini`, `songs/`, and
+`log.txt` (startup steps, then fps once per second: include it when reporting
+a problem). An older `mariopaint.srm` becomes slot 1.
+
+A build with generated code only starts with the ROM it was generated from
+(its CRC32 is recorded in `gen/`). With `debug-shots` present in that folder,
+both screens are saved as BMP files every 10 seconds, and a photo, a 5-second
+recording and a slot switch are done automatically (emulator testing).
+
+### Building by hand
+
+```
+tools/gen/gen.sh rom.sfc            # native code (needs the desktop build)
+python3 tools/make_rom_assets.py rom.sfc   # icon, jingle (and banner) into res/3ds/local
+make -f Makefile.3ds                # -> mariopaint.3dsx
+make -f Makefile.3ds cia            # -> mariopaint.cia (makerom and bannertool on PATH or in .tools/)
+```
 
 ## Porting a routine by hand
 
