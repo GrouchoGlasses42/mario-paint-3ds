@@ -8,9 +8,14 @@ Regions to erase are fractions of the logo's width/height. The defaults
 remove the Japanese characters from the Japanese Mario Paint logo (the 1000x166
 image from Logopedia): the katakana are the only blue in the logo, so bluish
 pixels are erased in the lower right, plus a rectangle for the small TM after
-them. The logo is then trimmed to its visible pixels and scaled to fit
-(smoothly, it is not pixel art), on white (or transparent, if the image has an
-alpha channel).
+them. The logo is then trimmed to its visible pixels, scaled to fit
+(smoothly, it is not pixel art) and centred on a transparent banner.
+
+An image without an alpha channel has white as its background: the white
+regions that touch the border, or are large (the holes of A, O, P, R), become
+transparent; pixels next to them get "colour to alpha" (partly transparent,
+with the white taken out, so there is no light halo). The light silver letter
+faces stay opaque.
 """
 import struct, sys, zlib
 
@@ -102,8 +107,51 @@ def main():
             for x in range(int(fx0 * w), int(fx1 * w)):
                 if bluish(px[y * w + x]):
                     px[y * w + x] = bg
-    # trim to visible pixels (opaque images: everything that is not near white)
-    visible = (lambda p: min(p[:3]) < 235) if opaque else (lambda p: p[3] > 16)
+    if opaque:
+        # background = white regions touching the border or of 50+ pixels
+        white = lambda p: min(p[:3]) >= 245
+        back = bytearray(w * h)
+        seen = bytearray(w * h)
+        for i in range(w * h):
+            if seen[i] or not white(px[i]):
+                continue
+            region, stack, border = [], [i], False
+            seen[i] = 1
+            while stack:
+                j = stack.pop()
+                region.append(j)
+                x, y = j % w, j // w
+                border |= x in (0, w - 1) or y in (0, h - 1)
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    k = ny * w + nx
+                    if 0 <= nx < w and 0 <= ny < h and not seen[k] and white(px[k]):
+                        seen[k] = 1
+                        stack.append(k)
+            if border or len(region) >= 50:
+                for j in region:
+                    back[j] = 1
+        # within 2 pixels of the background: colour to alpha against white
+        edge = bytearray(w * h)
+        for j in range(w * h):
+            if back[j]:
+                x, y = j % w, j // w
+                for dy in range(-2, 3):
+                    for dx in range(-2, 3):
+                        if 0 <= x + dx < w and 0 <= y + dy < h:
+                            edge[(y + dy) * w + x + dx] = 1
+        for i, (r, g, b, _) in enumerate(px):
+            if back[i]:
+                px[i] = (0, 0, 0, 0)
+            elif edge[i]:
+                a = max(255 - r, 255 - g, 255 - b)
+                if a < 8:
+                    px[i] = (0, 0, 0, 0)
+                else:
+                    f = 255 / a
+                    px[i] = tuple(max(0, min(255, int(round(255 - (255 - c) * f)))) for c in (r, g, b)) + (a,)
+        bg = (0, 0, 0, 0)
+    # trim to visible pixels
+    visible = lambda p: p[3] > 16
     vis = [(x, y) for y in range(h) for x in range(w) if visible(px[y * w + x])]
     if not vis:
         sys.exit('the logo is empty after erasing')
