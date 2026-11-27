@@ -53,10 +53,12 @@ bottom screen shows the SNES picture 1:1 at (32, 8).
   ±1-frame skews around loading. One consequence: the title-screen demos, which
   are NMI-synchronised, drift relative to the original.
 
-Status (desktop): canvas tour plus 40,000 frames of demos: 257 generated
-variants reached, all validated against the ROM (about 154k checked calls); 98.5%
-of executed instructions native. Fast PPU 0 differences over 700k lines;
-bulk cycle stepping bit-exact.
+Status (desktop, 2026-11-27): 15 test scripts (every mode-bar screen, touch
+drawing, music composer and minigame with touch) plus 40,000 frames of
+title-screen demos validate with no failures. Generated code covers 20,501 of
+about 24,000 code instructions; 99.7% of executed instructions are native, with
+3 bails in 40,000 frames. The fast PPU shows 0 differences over 700k lines, and
+bulk cycle stepping is bit-exact.
 
 ## Milestones
 
@@ -65,9 +67,10 @@ bulk cycle stepping bit-exact.
 3. ~~3DS frontend: bottom-screen video, touch, NDSP audio, SD save~~
 4. ~~Performance: scanline PPU, bulk cycle stepping~~ (desktop: about 1,700 fps on the canvas tour)
 5. **Next: on-device testing** (frame time on New 3DS, audio, touch feel).
-6. Coverage: scripts for every mode (music composer, animation, coloring book,
-   fly-swatting minigame, save/load) and a regenerated trace; hand ports for key
-   routines (input, cursor) replacing generated ones over time.
+6. ~~Coverage: scripts for every mode~~, static jump tables, resume entries,
+   PHP/PLP tracking. Remaining: hand ports for key routines (input, cursor,
+   brush) replacing generated ones over time, for readability and touch-specific
+   behaviour.
 7. 3DS polish: top-screen use, stroke smoothing for fast stylus moves, menus,
    possibly the APU on a second core.
 
