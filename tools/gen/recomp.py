@@ -19,6 +19,7 @@ Usage: recomp.py <rom.sfc> <trace.txt> <outdir> [--disasm DIR]
 import re
 import collections
 import os
+import zlib
 import sys
 
 # ---------------------------------------------------------------------------
@@ -784,7 +785,8 @@ def main():
     if len(args) != 3:
         print(__doc__)
         return 2
-    rom = Rom(open(args[0], 'rb').read())
+    rom_bytes = open(args[0], 'rb').read()
+    rom = Rom(rom_bytes)
     trace = Trace(args[1])
     outdir = args[2]
     os.makedirs(outdir, exist_ok=True)
@@ -826,6 +828,8 @@ def main():
     if nres == 0:
         tab.append("  { 0, 0, 0, 0 },")
     tab += ['};', f'const int g_numGenResume = {nres};', '']
+    # the ROM this code was generated from: the frontends refuse another one
+    tab += [f'const uint32_t g_genRomCrc = 0x{zlib.crc32(rom_bytes) & 0xffffffff:08X};', '']
     with open(os.path.join(outdir, "gen_table.c"), 'w') as fh:
         fh.write('\n'.join(tab) + '\n')
     uniq = len({k[0] for f in funcs for k in f.nodes})

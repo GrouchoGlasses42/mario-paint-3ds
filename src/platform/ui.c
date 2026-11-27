@@ -6,7 +6,7 @@
 #include "font5x7.h"
 
 // --- game knowledge (found with memory dumps, see docs/PLAN.md) -------------
-#define G_SCREEN 0x00AA   // word: 0 = canvas with the main tool bar, 1 = shapes bar
+#define G_SCREEN 0x00AA   // word: 0 canvas with the main tool bar, 1 shapes bar, 7 Gnat Attack, 11 composer
 #define G_TOOL 0x04D0     // byte: 0-2 pencil/brushes, 3 Mario brush, 4 spray, 5 fill, 6 stamp, 7 eraser, 8 shapes
 #define G_COLOUR 0x04D1   // byte: palette index 0-14 (red ... white)
 #define G_ERASER 0x1992   // word: eraser selected
@@ -23,6 +23,12 @@
 #define G_GNAT_STATE2 0x0127
 #define G_PAUSE_PTR_X 0x1000C  // $7F:000C, word
 #define G_PAUSE_PTR_Y 0x1000E
+// bottom tool bar icons (y = 210)
+static const uint8_t toolIconX[9] = { 47, 63, 79, 94, 111, 160, 174, 191, 135 };
+#define ICON_Y 210
+#define ERASER_ICON_X 191
+#define UNDO_X_MAIN 216
+#define UNDO_X_SHAPES 231
 
 static const char* toolNames[9] = { "PENCIL", "BRUSH M", "BRUSH L", "MARIO", "SPRAY", "FILL", "STAMP", "ERASER", "SHAPES" };
 
@@ -37,57 +43,93 @@ static const uint16_t barColours[15] = {
 static int gameScreen(Runtime* rt) { return rt->snes->ram[G_SCREEN] | (rt->snes->ram[G_SCREEN + 1] << 8); }
 static int gameTool(Runtime* rt) { return rt->snes->ram[G_TOOL]; }
 static bool gameEraser(Runtime* rt) { return rt->snes->ram[G_ERASER] != 0; }
+static bool inComposer(Runtime* rt) { return gameScreen(rt) == SCREEN_COMPOSER; }
+static bool songPlaying(Runtime* rt) { return rt->snes->ram[G_PLAYING] != 0; }
+
+static bool gnatPaused(Runtime* rt) {
+  const uint8_t* r = rt->snes->ram;
+  return gameScreen(rt) == 7 && r[G_GNAT_STATE1] == 2 && r[G_GNAT_STATE2] == 2;
+}
 
 static uint16_t frameAt(const uint16_t* frame, int x, int y) {
   return frame[x * 240 + (231 - y)];  // render.h RENDER_3DS_BOTTOM layout
 }
 
-// --- input ------------------------------------------------------------------
-#define STRIP_W 32
-#define SAVE_X (UI_BOT_W - STRIP_W)
-#define SAVE_Y 84
-#define SAVE_H 72
-#define DOTS_Y 40
-#define ZOOM_Y 128
-#define LEFT_H 72
-enum { R_NONE, R_GAME, R_SAVE, R_DOTS, R_ZOOM };
+// The main tool bar is on screen: its pink background at points spread along
+// the bar, in every tool state (the title screen is also screen 0). A
+// majority is enough: the cursor may cover a point.
+static bool toolBarVisible(const uint16_t* frame) {
+  static const uint8_t pts[8][2] = { { 8, 202 }, { 8, 221 }, { 56, 221 }, { 120, 202 },
+                                     { 136, 221 }, { 200, 202 }, { 232, 220 }, { 248, 203 } };
+  if(!frame) return false;
+  int hits = 0;
+  for(int i = 0; i < 8; i++) hits += frameAt(frame, pts[i][0], pts[i][1]) == RGB(255, 181, 255);
+  return hits >= 6;
+}
 
-static int buttonAt(int x, int y) {
-  if(x >= SAVE_X && y >= SAVE_Y && y < SAVE_Y + SAVE_H) return R_SAVE;
-  if(x < STRIP_W && y >= DOTS_Y && y < DOTS_Y + LEFT_H) return R_DOTS;
-  if(x < STRIP_W && y >= ZOOM_Y && y < ZOOM_Y + LEFT_H) return R_ZOOM;
+// --- layout -----------------------------------------------------------------
+#define STRIP_W 32
+#define BTN_Y0 40
+#define BTN_Y1 128
+#define BTN_H 72
+enum { R_NONE, R_GAME, R_DOTS, R_ZOOM, R_SAVE, R_SLOT, R_MENU };
+
+static int toolStripX(const Ui* ui) { return ui->settings->leftHanded ? UI_BOT_W - STRIP_W : 0; }
+static int fileStripX(const Ui* ui) { return ui->settings->leftHanded ? 0 : UI_BOT_W - STRIP_W; }
+
+static int buttonAt(const Ui* ui, int x, int y) {
+  bool b0 = y >= BTN_Y0 && y < BTN_Y0 + BTN_H, b1 = y >= BTN_Y1 && y < BTN_Y1 + BTN_H;
+  if(x >= toolStripX(ui) && x < toolStripX(ui) + STRIP_W) return b0 ? R_DOTS : b1 ? R_ZOOM : R_GAME;
+  if(x >= fileStripX(ui) && x < fileStripX(ui) + STRIP_W) return b0 ? R_SAVE : b1 ? R_SLOT : R_GAME;
   return R_GAME;
 }
 
-static bool gnatPaused(Runtime* rt) {
-  const uint8_t* r = rt->snes->ram;
-  return r[G_SCREEN] == 7 && r[G_SCREEN + 1] == 0 && r[G_GNAT_STATE1] == 2 && r[G_GNAT_STATE2] == 2;
+void ui_init(Ui* ui, Settings* settings) {
+  memset(ui, 0, sizeof(*ui));
+  ui->settings = settings;
+  ui->zoom = settings->zoom;
+  ui->dotsSticky = settings->dotsDefault;
+  ui->colour = ui->prevColour = -1;
+  ui->cursorX = 128;
+  ui->cursorY = 112;
 }
 
-static bool inComposer(Runtime* rt) { return gameScreen(rt) == SCREEN_COMPOSER; }
-static bool songPlaying(Runtime* rt) { return rt->snes->ram[G_PLAYING] != 0; }
+void ui_message(Ui* ui, const char* text, int frames) {
+  snprintf(ui->message, sizeof(ui->message), "%s", text);
+  ui->messageFrames = frames;
+}
 
 static void addClick(Ui* ui, int x, int y) {
   // as a script tap: place the cursor, press for 3 frames, release for 4;
   // then put the cursor back where it was
   static const uint8_t pattern[] = { 0, 0, 1, 1, 1, 0, 0, 0, 0 };
+  if(ui->macroLen > 13) return;
   int rx = ui->cursorX, ry = ui->cursorY;
-  for(unsigned i = 0; i < sizeof(pattern) && ui->macroLen < 23; i++)
-    ui->macro[ui->macroLen++] = (UiClick) { (uint8_t) x, (uint8_t) y, pattern[i] };
+  for(unsigned i = 0; i < sizeof(pattern); i++) ui->macro[ui->macroLen++] = (UiClick) { (uint8_t) x, (uint8_t) y, pattern[i] };
   ui->macro[ui->macroLen++] = (UiClick) { (uint8_t) rx, (uint8_t) ry, 0 };
 }
 
+static void followGame(Ui* ui, Runtime* rt, const uint16_t* frame) {
+  ui->toolBar = gameScreen(rt) == 0 && toolBarVisible(frame);
+  if(gameScreen(rt) != 0 || gameEraser(rt)) return;
+  int tool = gameTool(rt);
+  if(tool <= 6) ui->lastTool = tool;
+  int c = rt->snes->ram[G_COLOUR];
+  if(c <= 14 && c != ui->colour) {
+    if(ui->colour >= 0) ui->prevColour = ui->colour;
+    ui->colour = c;
+  }
+}
+
+// --- SAVE SONG ----------------------------------------------------------------
+
 static void songButton(Ui* ui, Runtime* rt) {
   if(ui->songState != UI_SONG_IDLE) {  // pressed again: stop recording now
-    if(ui->songState == UI_SONG_STARTING) {
-      ui->songState = UI_SONG_IDLE;
-      ui->recordSong = false;
-      ui_message(ui, "RECORDING CANCELLED", 120);
-    } else {
-      ui->songState = UI_SONG_IDLE;
-      ui->recordSong = false;
-      ui->songDone = true;
-    }
+    bool started = ui->songState != UI_SONG_STARTING;
+    ui->songState = UI_SONG_IDLE;
+    ui->recordSong = false;
+    if(started) ui->songDone = true;
+    else ui_message(ui, "RECORDING CANCELLED", 120);
     return;
   }
   if(ui->saving) { ui_message(ui, "STILL SAVING...", 90); return; }
@@ -129,53 +171,147 @@ static void songStep(Ui* ui, Runtime* rt) {
   }
 }
 
+// --- menus --------------------------------------------------------------------
+// Menu geometry, in bottom-screen coordinates (the picture area 32..287 x 8..231).
+#define M_X 72
+#define M_W 176
+#define M_H 28
+#define M_Y0 40
+#define M_STEP 34
+static const char* menuItems[5] = { "RESUME", "SAVE SLOTS", "SETTINGS", "ABOUT", "SAVE AND QUIT" };
+#define SET_Y0 40
+#define SET_STEP 28
+#define SET_ROWS 5
+#define SLOT_Y0 30
+#define SLOT_STEP 39
+#define OK_Y 196
 
-void ui_init(Ui* ui) {
-  memset(ui, 0, sizeof(*ui));
-  ui->zoom = 4;
-  ui->colour = ui->prevColour = -1;
-  ui->cursorX = 128;
-  ui->cursorY = 112;
+static bool inRect(int x, int y, int rx, int ry, int rw, int rh) { return x >= rx && x < rx + rw && y >= ry && y < ry + rh; }
+
+static void openModal(Ui* ui, int m) {
+  if(m == UI_MODAL_SLOTS && ui->onOpenSlots) ui->onOpenSlots(ui->saveCtx);
+  ui->modal = m;
 }
 
-void ui_message(Ui* ui, const char* text, int frames) {
-  snprintf(ui->message, sizeof(ui->message), "%s", text);
-  ui->messageFrames = frames;
+static void settingsTap(Ui* ui, int row, int x) {
+  Settings* s = ui->settings;
+  switch(row) {
+    case 0: s->dotsDefault = !s->dotsDefault; ui->dotsSticky = s->dotsDefault; break;
+    case 1: s->zoom = s->zoom == 3 ? 4 : s->zoom == 4 ? 6 : 3; ui->zoom = s->zoom; break;
+    case 2:
+      s->volume += x < 160 ? -10 : 10;
+      if(s->volume < 0) s->volume = 0;
+      if(s->volume > 100) s->volume = 100;
+      break;
+    case 3: s->leftHanded = !s->leftHanded; break;
+    case 4: s->showFps = !s->showFps; break;
+  }
+  ui->action = UI_ACT_SETTINGS;
 }
 
-static void followGame(Ui* ui, Runtime* rt) {
-  if(gameScreen(rt) != 0 || gameEraser(rt)) return;
-  int c = rt->snes->ram[G_COLOUR];
-  if(c <= 14 && c != ui->colour) {
-    if(ui->colour >= 0) ui->prevColour = ui->colour;
-    ui->colour = c;
+static void modalTouch(Ui* ui, int x, int y) {
+  switch(ui->modal) {
+    case UI_MODAL_MENU:
+      for(int i = 0; i < 5; i++) {
+        if(!inRect(x, y, M_X, M_Y0 + i * M_STEP, M_W, M_H)) continue;
+        if(i == 0) ui->modal = UI_MODAL_NONE;
+        else if(i == 1) openModal(ui, UI_MODAL_SLOTS);
+        else if(i == 2) ui->modal = UI_MODAL_SETTINGS;
+        else if(i == 3) ui->modal = UI_MODAL_ABOUT;
+        else { ui->modal = UI_MODAL_NONE; ui->action = UI_ACT_QUIT; }
+      }
+      break;
+    case UI_MODAL_SLOTS:
+      if(inRect(x, y, 230, 10, 54, 16)) { ui->modal = UI_MODAL_NONE; break; }  // CLOSE
+      for(int i = 0; i < STORE_SLOTS; i++) {
+        if(!inRect(x, y, 36, SLOT_Y0 + i * SLOT_STEP, 248, SLOT_STEP - 2)) continue;
+        if(i + 1 == ui->settings->slot) ui->modal = UI_MODAL_NONE;  // already in use
+        else { ui->confirmSlot = i + 1; ui->modal = UI_MODAL_CONFIRM; }
+      }
+      break;
+    case UI_MODAL_CONFIRM:
+      if(inRect(x, y, 64, 160, 88, 28)) { ui->modal = UI_MODAL_NONE; ui->action = UI_ACT_LOAD_SLOT; ui->actionSlot = ui->confirmSlot; }
+      else if(inRect(x, y, 168, 160, 88, 28)) ui->modal = UI_MODAL_SLOTS;
+      break;
+    case UI_MODAL_SETTINGS:
+      if(inRect(x, y, M_X, OK_Y, M_W, M_H)) { ui->modal = UI_MODAL_NONE; break; }
+      for(int i = 0; i < SET_ROWS; i++)
+        if(inRect(x, y, 40, SET_Y0 + i * SET_STEP, 240, SET_STEP - 4)) settingsTap(ui, i, x);
+      break;
+    case UI_MODAL_ABOUT:
+      if(inRect(x, y, M_X, OK_Y, M_W, M_H)) ui->modal = UI_MODAL_NONE;
+      break;
   }
 }
 
-void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, const uint16_t* frame) {
-  followGame(ui, rt);
+static void modalBack(Ui* ui) {
+  ui->modal = ui->modal == UI_MODAL_CONFIRM ? UI_MODAL_SLOTS
+            : ui->modal == UI_MODAL_SLOTS || ui->modal == UI_MODAL_SETTINGS || ui->modal == UI_MODAL_ABOUT ? UI_MODAL_MENU
+            : UI_MODAL_NONE;
+}
+
+// --- frame ----------------------------------------------------------------------
+
+void ui_frame(Ui* ui, Runtime* rt, const UiInput* in, const uint16_t* frame) {
+  unsigned pressed = in->keys & ~ui->prevKeys;
+  ui->prevKeys = in->keys;
   if(ui->pressFlash) ui->pressFlash--;
   if(ui->messageFrames) ui->messageFrames--;
-  ui->dotted = ((keys & UI_KEY_DOTTED) != 0) != ui->dotsSticky;
-  rt_setStrokeMode(rt, ui->dotted ? STROKE_DOTTED : STROKE_CONNECTED);
+  bool down = in->touching && !ui->wasDown;
+  ui->wasDown = in->touching;
 
-  bool down = touching && !ui->wasDown;
-  ui->wasDown = touching;
+  // menus: the game is paused
+  if(pressed & UI_KEY_START) {
+    if(ui->modal == UI_MODAL_NONE && ui->songState == UI_SONG_IDLE) { ui->modal = UI_MODAL_MENU; ui->region = R_MENU; return; }
+    if(ui->modal != UI_MODAL_NONE) { ui->modal = UI_MODAL_NONE; ui->region = R_MENU; return; }
+  }
+  if(ui->modal != UI_MODAL_NONE) {
+    if(pressed & UI_KEY_B) modalBack(ui);
+    else if(down) modalTouch(ui, in->x, in->y);
+    ui->region = in->touching ? R_MENU : R_NONE;  // the touch that closes a menu does not reach the game
+    return;
+  }
+
+  followGame(ui, rt, frame);
+  ui->dotted = ((in->keys & UI_KEY_DOTTED) != 0) != ui->dotsSticky;
+  rt_setStrokeMode(rt, ui->dotted ? STROKE_DOTTED : STROKE_CONNECTED);
   songStep(ui, rt);
-  if(!touching) ui->region = R_NONE;
+
+  // shortcuts (they click the game's own icons)
+  if((pressed & UI_KEY_ZL) && !ui->macroLen) {
+    if(ui->toolBar) addClick(ui, UNDO_X_MAIN, ICON_Y);
+    else if(gameScreen(rt) == 1) addClick(ui, UNDO_X_SHAPES, ICON_Y);
+  }
+  if((pressed & UI_KEY_ZR) && !ui->macroLen && ui->toolBar) {
+    addClick(ui, gameEraser(rt) ? toolIconX[ui->lastTool] : ERASER_ICON_X, ICON_Y);
+  }
+  // C-stick: look around in the magnified view
+  int dz = 24;
+  if(in->cstickX > dz || in->cstickX < -dz) ui->panX += in->cstickX / 32;
+  if(in->cstickY > dz || in->cstickY < -dz) ui->panY -= in->cstickY / 32;
+  if(ui->panX < -256) ui->panX = -256;
+  if(ui->panX > 256) ui->panX = 256;
+  if(ui->panY < -224) ui->panY = -224;
+  if(ui->panY > 224) ui->panY = 224;
+
+  if(!in->touching) ui->region = R_NONE;
   else if(down) {
-    ui->region = buttonAt(x, y);
+    ui->region = buttonAt(ui, in->x, in->y);
     if(ui->region != R_GAME) {
       ui->pressFlash = 8;
       ui->flashButton = ui->region;
     }
-    if(ui->region == R_DOTS) ui->dotsSticky = !ui->dotsSticky;
-    else if(ui->region == R_ZOOM) ui->zoom = ui->zoom == 3 ? 4 : ui->zoom == 4 ? 6 : 3;
-    else if(ui->region == R_SAVE) {
-      if(inComposer(rt) || ui->songState != UI_SONG_IDLE) songButton(ui, rt);
-      else if(ui->saving) ui_message(ui, "STILL SAVING...", 90);
-      else if(!frame) ui_message(ui, "NOTHING TO SAVE YET", 90);
-      else if(ui->save) ui->save(ui->saveCtx, frame);
+    switch(ui->region) {
+      case R_DOTS: ui->dotsSticky = !ui->dotsSticky; break;
+      case R_ZOOM: ui->zoom = ui->zoom == 3 ? 4 : ui->zoom == 4 ? 6 : 3; break;
+      case R_SLOT: if(ui->songState == UI_SONG_IDLE) openModal(ui, UI_MODAL_SLOTS); break;
+      case R_SAVE:
+        if(inComposer(rt) || ui->songState != UI_SONG_IDLE) songButton(ui, rt);
+        else if(ui->saving) ui_message(ui, "STILL SAVING...", 90);
+        else if(!frame) ui_message(ui, "NOTHING TO SAVE YET", 90);
+        else if(ui->save) ui->save(ui->saveCtx, frame);
+        break;
+      case R_GAME: ui->panX = ui->panY = 0; break;
     }
   }
 
@@ -186,8 +322,8 @@ void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, c
     return;
   }
   if(ui->region == R_GAME) {
-    bool right = keys & UI_KEY_RIGHT;
-    int gx = x - UI_GAME_X, gy = y - UI_GAME_Y;
+    bool right = in->keys & UI_KEY_RIGHT;
+    int gx = in->x - UI_GAME_X, gy = in->y - UI_GAME_Y;
     gx = gx < 0 ? 0 : gx > 255 ? 255 : gx;
     gy = gy < 0 ? 0 : gy > 223 ? 223 : gy;
     if(gnatPaused(rt)) {
@@ -203,14 +339,16 @@ void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, c
   rt_setInput(rt, 0, 0, false, false, false, 0);  // stylus up: the game keeps its cursor
 }
 
-// --- drawing ----------------------------------------------------------------
+// --- drawing ------------------------------------------------------------------
 #define C_BG RGB(24, 24, 32)
+#define C_PANEL RGB(36, 36, 48)
 #define C_BUTTON RGB(56, 56, 72)
 #define C_ACTIVE RGB(248, 200, 40)
 #define C_FLASH RGB(120, 160, 248)
 #define C_TEXT RGB(240, 240, 240)
 #define C_TEXT_OFF RGB(100, 100, 110)
 #define C_DARK RGB(16, 16, 16)
+#define C_REC RGB(224, 48, 48)
 
 static void fillRect(uint16_t* fb, int w, int x, int y, int rw, int rh, uint16_t c) {
   for(int i = x; i < x + rw; i++) {
@@ -245,67 +383,145 @@ static void drawTextCentred(uint16_t* fb, int w, int cx, int y, const char* t, u
   drawText(fb, w, cx - textWidth(t, s) / 2, y, t, c, s);
 }
 
-#define C_REC RGB(224, 48, 48)
+static void button(uint16_t* fb, int w, int x, int y, int bw, int bh, const char* label, bool lit) {
+  fillRect(fb, w, x, y, bw, bh, lit ? C_ACTIVE : C_BUTTON);
+  drawTextCentred(fb, w, x + bw / 2, y + (bh - 7) / 2, label, lit ? C_DARK : C_TEXT, 1);
+}
 
-static void drawSongButton(Ui* ui, uint16_t* fb, int w) {
+static uint16_t buttonBg(const Ui* ui, int region, bool lit) {
+  return ui->pressFlash && ui->flashButton == region ? C_FLASH : lit ? C_ACTIVE : C_BUTTON;
+}
+
+static void drawToolStrip(Ui* ui, uint16_t* fb, int w) {
+  const int x0 = toolStripX(ui), cx = x0 + STRIP_W / 2;
+  bool dots = ui->dotsSticky;
+  uint16_t fg = dots ? C_DARK : C_TEXT;
+  fillRect(fb, w, x0 + 2, BTN_Y0 + 2, STRIP_W - 4, BTN_H - 4, buttonBg(ui, R_DOTS, dots));
+  if(dots) for(int i = 0; i < 4; i++) fillRect(fb, w, cx - 9 + i * 5, BTN_Y0 + 18, 3, 3, fg);
+  else fillRect(fb, w, cx - 9, BTN_Y0 + 18, 18, 3, fg);
+  drawTextCentred(fb, w, cx, BTN_Y0 + 34, dots ? "DOTS" : "LINES", fg, 1);
+  drawTextCentred(fb, w, cx, BTN_Y0 + 48, "L/R", dots ? C_DARK : C_TEXT_OFF, 1);
+  fillRect(fb, w, x0 + 2, BTN_Y1 + 2, STRIP_W - 4, BTN_H - 4, buttonBg(ui, R_ZOOM, false));
+  frameRect(fb, w, cx - 6, BTN_Y1 + 12, 10, 10, C_TEXT);  // magnifier
+  fillRect(fb, w, cx + 3, BTN_Y1 + 21, 2, 2, C_TEXT);
+  fillRect(fb, w, cx + 5, BTN_Y1 + 23, 2, 2, C_TEXT);
+  drawTextCentred(fb, w, cx, BTN_Y1 + 34, "ZOOM", C_TEXT, 1);
+  char z[8];
+  snprintf(z, sizeof(z), "%dX", ui->zoom);
+  drawTextCentred(fb, w, cx, BTN_Y1 + 48, z, C_TEXT, 1);
+}
+
+static void drawFileStrip(Ui* ui, Runtime* rt, uint16_t* fb, int w) {
+  const int x0 = fileStripX(ui), cx = x0 + STRIP_W / 2, y = BTN_Y0;
+  bool song = inComposer(rt) || ui->songState != UI_SONG_IDLE;
   bool rec = ui->songState != UI_SONG_IDLE;
   uint16_t bg = ui->pressFlash && ui->flashButton == R_SAVE ? C_FLASH : rec ? C_REC : ui->saving ? C_ACTIVE : C_BUTTON;
   uint16_t fg = ui->saving && !rec ? C_DARK : C_TEXT;
-  fillRect(fb, w, SAVE_X + 2, SAVE_Y + 2, STRIP_W - 4, SAVE_H - 4, bg);
-  int cx = SAVE_X + STRIP_W / 2;
+  fillRect(fb, w, x0 + 2, y + 2, STRIP_W - 4, BTN_H - 4, bg);
   if(rec) {
-    fillRect(fb, w, cx - 4, SAVE_Y + 14, 9, 9, fg);  // stop square
-    drawTextCentred(fb, w, cx, SAVE_Y + 36, "REC", fg, 1);
-    drawTextCentred(fb, w, cx, SAVE_Y + 48, "STOP", fg, 1);
-    return;
+    fillRect(fb, w, cx - 4, y + 14, 9, 9, fg);  // stop square
+    drawTextCentred(fb, w, cx, y + 36, "REC", fg, 1);
+    drawTextCentred(fb, w, cx, y + 48, "STOP", fg, 1);
+  } else if(song) {
+    fillRect(fb, w, cx - 5, y + 20, 6, 5, fg);  // a note
+    fillRect(fb, w, cx, y + 10, 2, 13, fg);
+    fillRect(fb, w, cx + 2, y + 10, 4, 2, fg);
+    drawTextCentred(fb, w, cx, y + 36, "SAVE", fg, 1);
+    drawTextCentred(fb, w, cx, y + 48, ui->saving ? "..." : "SONG", fg, 1);
+  } else {
+    // a small photo icon: a frame with a sun and two hills
+    frameRect(fb, w, cx - 9, y + 12, 18, 14, fg);
+    fillRect(fb, w, cx + 3, y + 15, 3, 3, fg);
+    for(int i = 0; i < 7; i++) fillRect(fb, w, cx - 8 + i, y + 24 - (i < 4 ? i : 6 - i), 1, 1 + (i < 4 ? i : 6 - i), fg);
+    for(int i = 0; i < 9; i++) fillRect(fb, w, cx - 2 + i, y + 24 - (i < 5 ? i / 2 : (8 - i) / 2), 1, 1 + (i < 5 ? i / 2 : (8 - i) / 2), fg);
+    drawTextCentred(fb, w, cx, y + 36, "SAVE", fg, 1);
+    drawTextCentred(fb, w, cx, y + 48, ui->saving ? "..." : "PHOTO", fg, 1);
   }
-  // a note: head and stem
-  fillRect(fb, w, cx - 5, SAVE_Y + 20, 6, 5, fg);
-  fillRect(fb, w, cx, SAVE_Y + 10, 2, 13, fg);
-  fillRect(fb, w, cx + 2, SAVE_Y + 10, 4, 2, fg);
-  drawTextCentred(fb, w, cx, SAVE_Y + 36, "SAVE", fg, 1);
-  drawTextCentred(fb, w, cx, SAVE_Y + 48, ui->saving ? "..." : "SONG", fg, 1);
+  // SLOT
+  fillRect(fb, w, x0 + 2, BTN_Y1 + 2, STRIP_W - 4, BTN_H - 4, buttonBg(ui, R_SLOT, false));
+  for(int i = 0; i < 3; i++) frameRect(fb, w, cx - 8, BTN_Y1 + 10 + i * 5, 16, 4, C_TEXT);  // stacked slots
+  drawTextCentred(fb, w, cx, BTN_Y1 + 34, "SLOT", C_TEXT, 1);
+  char n[4];
+  snprintf(n, sizeof(n), "%d", ui->settings->slot);
+  drawTextCentred(fb, w, cx, BTN_Y1 + 48, n, C_TEXT, 1);
 }
 
-static void drawLeftButtons(Ui* ui, uint16_t* fb, int w) {
-  const int cx = STRIP_W / 2;
-  // LINES/DOTS: lit while dotted is the sticky style
-  uint16_t bg = ui->pressFlash && ui->flashButton == R_DOTS ? C_FLASH : ui->dotsSticky ? C_ACTIVE : C_BUTTON;
-  uint16_t fg = ui->dotsSticky ? C_DARK : C_TEXT;
-  fillRect(fb, w, 2, DOTS_Y + 2, STRIP_W - 4, LEFT_H - 4, bg);
-  if(ui->dotsSticky) for(int i = 0; i < 4; i++) fillRect(fb, w, cx - 9 + i * 5, DOTS_Y + 18, 3, 3, fg);
-  else fillRect(fb, w, cx - 9, DOTS_Y + 18, 18, 3, fg);
-  drawTextCentred(fb, w, cx, DOTS_Y + 34, ui->dotsSticky ? "DOTS" : "LINES", fg, 1);
-  drawTextCentred(fb, w, cx, DOTS_Y + 48, "L/R", ui->dotsSticky ? C_DARK : C_TEXT_OFF, 1);
-  // ZOOM
-  bg = ui->pressFlash && ui->flashButton == R_ZOOM ? C_FLASH : C_BUTTON;
-  fillRect(fb, w, 2, ZOOM_Y + 2, STRIP_W - 4, LEFT_H - 4, bg);
-  frameRect(fb, w, cx - 6, ZOOM_Y + 12, 10, 10, C_TEXT);  // magnifier
-  fillRect(fb, w, cx + 3, ZOOM_Y + 21, 2, 2, C_TEXT);
-  fillRect(fb, w, cx + 5, ZOOM_Y + 23, 2, 2, C_TEXT);
-  drawTextCentred(fb, w, cx, ZOOM_Y + 34, "ZOOM", C_TEXT, 1);
-  char z[8];
-  snprintf(z, sizeof(z), "%dX", ui->zoom);
-  drawTextCentred(fb, w, cx, ZOOM_Y + 48, z, C_TEXT, 1);
+static void drawThumb(uint16_t* fb, int w, int x, int y, const SlotInfo* s) {
+  frameRect(fb, w, x - 1, y - 1, THUMB_W + 2, THUMB_H + 2, C_TEXT_OFF);
+  if(!s->hasThumb) { fillRect(fb, w, x, y, THUMB_W, THUMB_H, C_DARK); return; }
+  for(int i = 0; i < THUMB_W; i++)
+    for(int j = 0; j < THUMB_H; j++) fb[(x + i) * 240 + (239 - (y + j))] = s->thumb[j * THUMB_W + i];
+}
+
+static void drawModal(Ui* ui, uint16_t* fb, int w) {
+  fillRect(fb, w, UI_GAME_X, UI_GAME_Y, 256, 224, C_PANEL);
+  frameRect(fb, w, UI_GAME_X, UI_GAME_Y, 256, 224, C_TEXT_OFF);
+  char buf[48];
+  switch(ui->modal) {
+    case UI_MODAL_MENU:
+      drawTextCentred(fb, w, 160, 18, "MENU", C_ACTIVE, 2);
+      for(int i = 0; i < 5; i++) button(fb, w, M_X, M_Y0 + i * M_STEP, M_W, M_H, menuItems[i], false);
+      drawTextCentred(fb, w, 160, 214, "START: BACK TO THE GAME", C_TEXT_OFF, 1);
+      break;
+    case UI_MODAL_SLOTS:
+      drawText(fb, w, 40, 14, "SAVE SLOTS", C_ACTIVE, 1);
+      button(fb, w, 230, 10, 54, 16, "CLOSE", false);
+      for(int i = 0; i < STORE_SLOTS; i++) {
+        int y = SLOT_Y0 + i * SLOT_STEP;
+        bool cur = i + 1 == ui->settings->slot;
+        fillRect(fb, w, 36, y, 248, SLOT_STEP - 2, cur ? RGB(64, 60, 30) : C_BUTTON);
+        drawThumb(fb, w, 40, y + 1, &ui->slots[i]);
+        snprintf(buf, sizeof(buf), "SLOT %d%s", i + 1, cur ? "  (IN USE)" : "");
+        drawText(fb, w, 88, y + 8, buf, cur ? C_ACTIVE : C_TEXT, 1);
+        drawText(fb, w, 88, y + 22, ui->slots[i].used ? (ui->slots[i].date[0] ? ui->slots[i].date : "SAVED") : "EMPTY",
+                 C_TEXT_OFF, 1);
+      }
+      break;
+    case UI_MODAL_CONFIRM:
+      snprintf(buf, sizeof(buf), "LOAD SLOT %d?", ui->confirmSlot);
+      drawTextCentred(fb, w, 160, 50, buf, C_ACTIVE, 2);
+      drawTextCentred(fb, w, 160, 86, "THE GAME RESTARTS WITH THAT SLOT.", C_TEXT, 1);
+      drawTextCentred(fb, w, 160, 100, "ANYTHING NOT SAVED IN THE GAME", C_TEXT, 1);
+      drawTextCentred(fb, w, 160, 112, "WILL BE LOST.", C_TEXT, 1);
+      button(fb, w, 64, 160, 88, 28, "LOAD", true);
+      button(fb, w, 168, 160, 88, 28, "CANCEL", false);
+      break;
+    case UI_MODAL_SETTINGS: {
+      Settings* s = ui->settings;
+      drawTextCentred(fb, w, 160, 16, "SETTINGS", C_ACTIVE, 2);
+      const char* labels[SET_ROWS] = { "STROKES", "ZOOM", "VOLUME", "HAND", "FPS ON TOP" };
+      for(int i = 0; i < SET_ROWS; i++) {
+        int y = SET_Y0 + i * SET_STEP;
+        fillRect(fb, w, 40, y, 240, SET_STEP - 4, C_BUTTON);
+        drawText(fb, w, 48, y + 9, labels[i], C_TEXT_OFF, 1);
+        switch(i) {
+          case 0: snprintf(buf, sizeof(buf), "%s", s->dotsDefault ? "DOTS" : "LINES"); break;
+          case 1: snprintf(buf, sizeof(buf), "%dX", s->zoom); break;
+          case 2: snprintf(buf, sizeof(buf), "-  %3d%%  +", s->volume); break;
+          case 3: snprintf(buf, sizeof(buf), "%s", s->leftHanded ? "LEFT" : "RIGHT"); break;
+          case 4: snprintf(buf, sizeof(buf), "%s", s->showFps ? "ON" : "OFF"); break;
+        }
+        drawText(fb, w, 272 - textWidth(buf, 1), y + 9, buf, C_TEXT, 1);
+      }
+      drawTextCentred(fb, w, 160, 182, "TAP A ROW TO CHANGE IT", C_TEXT_OFF, 1);
+      button(fb, w, M_X, OK_Y, M_W, M_H, "DONE", false);
+      break;
+    }
+    case UI_MODAL_ABOUT:
+      drawTextCentred(fb, w, 160, 16, "ABOUT", C_ACTIVE, 2);
+      for(int i = 0; i < 12; i++) if(ui->about[i][0]) drawText(fb, w, 40, 38 + i * 12, ui->about[i], i == 0 ? C_ACTIVE : C_TEXT, 1);
+      button(fb, w, M_X, OK_Y, M_W, M_H, "CLOSE", false);
+      break;
+  }
 }
 
 void ui_drawBottom(Ui* ui, Runtime* rt, uint16_t* fb) {
   const int w = UI_BOT_W;
   fillRect(fb, w, 0, 0, STRIP_W, UI_H, C_BG);
-  fillRect(fb, w, SAVE_X, 0, STRIP_W, UI_H, C_BG);
-  drawLeftButtons(ui, fb, w);
-  if(inComposer(rt) || ui->songState != UI_SONG_IDLE) { drawSongButton(ui, fb, w); return; }
-  uint16_t bg = ui->pressFlash && ui->flashButton == R_SAVE ? C_FLASH : ui->saving ? C_ACTIVE : C_BUTTON;
-  uint16_t fg = ui->saving ? C_DARK : C_TEXT;
-  fillRect(fb, w, SAVE_X + 2, SAVE_Y + 2, STRIP_W - 4, SAVE_H - 4, bg);
-  int cx = SAVE_X + STRIP_W / 2;
-  // a small photo icon: a frame with a sun and two hills
-  frameRect(fb, w, cx - 9, SAVE_Y + 12, 18, 14, fg);
-  fillRect(fb, w, cx + 3, SAVE_Y + 15, 3, 3, fg);
-  for(int i = 0; i < 7; i++) fillRect(fb, w, cx - 8 + i, SAVE_Y + 24 - (i < 4 ? i : 6 - i), 1, 1 + (i < 4 ? i : 6 - i), fg);
-  for(int i = 0; i < 9; i++) fillRect(fb, w, cx - 2 + i, SAVE_Y + 24 - (i < 5 ? i / 2 : (8 - i) / 2), 1, 1 + (i < 5 ? i / 2 : (8 - i) / 2), fg);
-  drawTextCentred(fb, w, cx, SAVE_Y + 36, "SAVE", fg, 1);
-  drawTextCentred(fb, w, cx, SAVE_Y + 48, ui->saving ? "..." : "PHOTO", fg, 1);
+  fillRect(fb, w, UI_BOT_W - STRIP_W, 0, STRIP_W, UI_H, C_BG);
+  drawToolStrip(ui, fb, w);
+  drawFileStrip(ui, rt, fb, w);
+  if(ui->modal != UI_MODAL_NONE) drawModal(ui, fb, w);
 }
 
 static void swatch(uint16_t* fb, int w, int x, int y, int size, int idx) {
@@ -315,9 +531,10 @@ static void swatch(uint16_t* fb, int w, int x, int y, int size, int idx) {
 
 void ui_drawTop(Ui* ui, Runtime* rt, uint16_t* fb, const uint16_t* frame, const char* status) {
   const int w = UI_TOP_W;
-  // magnified view, 240x240, centred on the cursor
+  // magnified view, 240x240, centred on the cursor (plus the C-stick offset)
   int z = ui->zoom, n = 240 / z;
-  int sx0 = ui->cursorX - n / 2, sy0 = ui->cursorY - n / 2;
+  int cx = ui->cursorX + ui->panX, cy = ui->cursorY + ui->panY;
+  int sx0 = cx - n / 2, sy0 = cy - n / 2;
   for(int i = 0; i < n; i++) {
     int sx = sx0 + i;
     for(int j = 0; j < n; j++) {
@@ -330,8 +547,10 @@ void ui_drawTop(Ui* ui, Runtime* rt, uint16_t* fb, const uint16_t* frame, const 
     }
   }
   int mx = (ui->cursorX - sx0) * z, my = (ui->cursorY - sy0) * z;
-  frameRect(fb, w, mx - 1, my - 1, z + 2, z + 2, RGB(255, 255, 255));
-  frameRect(fb, w, mx - 2, my - 2, z + 4, z + 4, C_DARK);
+  if(mx >= 0 && mx < 240 && my >= 0 && my < 240) {
+    frameRect(fb, w, mx - 1, my - 1, z + 2, z + 2, RGB(255, 255, 255));
+    frameRect(fb, w, mx - 2, my - 2, z + 4, z + 4, C_DARK);
+  }
 
   // panel
   const int px = 240, pw = UI_TOP_W - 240;
@@ -350,17 +569,20 @@ void ui_drawTop(Ui* ui, Runtime* rt, uint16_t* fb, const uint16_t* frame, const 
   drawText(fb, w, px + 10, y, "STROKES", C_TEXT_OFF, 1);
   drawText(fb, w, px + 60, y, ui->dotted ? "DOTS" : "LINES", ui->dotted ? C_ACTIVE : C_TEXT, 1);
   y += 14;
-  char zbuf[8];
-  snprintf(zbuf, sizeof(zbuf), "%dX", z);
+  char buf[24];
+  snprintf(buf, sizeof(buf), "%dX", z);
   drawText(fb, w, px + 10, y, "ZOOM", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 60, y, zbuf, C_TEXT, 1);
+  drawText(fb, w, px + 60, y, buf, C_TEXT, 1);
+  snprintf(buf, sizeof(buf), "%d", ui->settings->slot);
+  drawText(fb, w, px + 90, y, "SLOT", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 120, y, buf, C_TEXT, 1);
   y += 18;
   if(ui->messageFrames) drawText(fb, w, px + 10, y, ui->message, C_ACTIVE, 1);
-  y = 168;
-  drawText(fb, w, px + 10, y, "HOLD L/R: SWAP", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 10, y - 11, "LINES/DOTS", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 10, y + 11, "HOLD PAD/ABXY:", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 10, y + 22, "  RIGHT BUTTON", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 10, y + 33, "START+SELECT: QUIT", C_TEXT_OFF, 1);
-  if(status) drawText(fb, w, px + 10, 226, status, C_TEXT_OFF, 1);
+  y = 158;
+  drawText(fb, w, px + 10, y, "L/R: SWAP LINES/DOTS", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y + 11, "ZL: UNDO  ZR: ERASER", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y + 22, "PAD/ABXY+TOUCH: RIGHT", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y + 33, "C-STICK: LOOK AROUND", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y + 44, "START: MENU", C_TEXT_OFF, 1);
+  if(status && ui->settings->showFps) drawText(fb, w, px + 10, 226, status, C_TEXT_OFF, 1);
 }

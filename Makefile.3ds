@@ -25,7 +25,7 @@ CFLAGS := -O2 -g -std=gnu11 -mword-relocations -ffunction-sections $(ARCH) -D__3
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -L$(DEVKITPRO)/libctru/lib -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBS    := -lctru -lm
 
-SRC := $(wildcard src/snes/*.c) src/runtime/rt.c src/runtime/render.c $(wildcard src/game/*.c) src/platform/3ds/main.c src/platform/ui.c src/platform/jpeg.c src/platform/photo.c src/platform/wav.c src/platform/mp3.c $(wildcard src/third_party/shine/*.c)
+SRC := $(wildcard src/snes/*.c) src/runtime/rt.c src/runtime/render.c $(wildcard src/game/*.c) src/platform/3ds/main.c src/platform/ui.c src/platform/jpeg.c src/platform/photo.c src/platform/wav.c src/platform/mp3.c src/platform/store.c $(wildcard src/third_party/shine/*.c)
 ifneq ($(wildcard gen/gen_table.c),)
   SRC += $(wildcard gen/*.c)
 else

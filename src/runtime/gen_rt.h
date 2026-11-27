@@ -31,6 +31,7 @@ typedef struct GenFunc {
 
 extern const GenFunc g_genFuncs[];
 extern const int g_numGenFuncs;
+extern const uint32_t g_genRomCrc;   // CRC32 of the ROM gen/ was made from (0: no generated code)
 // Resume entries: labels inside generated routines where native execution can
 // be re-entered after a bail (adr/m/x = label and its state; fn = routine).
 extern const GenFunc g_genResume[];

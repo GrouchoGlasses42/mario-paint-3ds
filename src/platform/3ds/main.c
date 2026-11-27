@@ -2,16 +2,17 @@
 //
 // Bottom screen: the SNES picture at 1:1, centred (32, 8) inside 320x240; the
 // stylus places the game's cursor directly and acts as the left mouse button.
-// Top screen: status text. Sound: the game's own SPC700 driver on the
-// emulated S-DSP, played through NDSP.
+// Side strips and top screen: the interface (src/platform/ui.c). Sound: the
+// game's own SPC700 driver on the emulated S-DSP, played through NDSP.
 //
 // Files on the SD card, in sdmc:/3ds/mariopaint/:
 //   rom.sfc (or "Mario Paint (Japan, USA).sfc")  your ROM dump, required
-//   mariopaint.srm                               battery save (created)
+//   slot1.srm .. slot5.srm, slotN.thm            save slots (battery saves, thumbnails)
+//   settings.ini                                 settings
+//   songs/SONG_####.WAV, log.txt
+// Photos go to sdmc:/DCIM/100NIN03, song MP3s to sdmc:/Music/Mario Paint.
 //
-// Controls: stylus = cursor + left button (connected strokes); L or R held =
-// dotted strokes (the original's look); D-pad or A/B/X/Y held while touching =
-// right button; START + SELECT = save and quit.
+// Controls: see ui.h; START + SELECT = save and quit.
 #include <3ds.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -28,6 +29,7 @@
 #include "photo.h"
 #include "wav.h"
 #include "mp3.h"
+#include "store.h"
 
 #define DIR_PATH "sdmc:/3ds/mariopaint"
 #define SRAM_PATH DIR_PATH "/mariopaint.srm"
@@ -54,19 +56,6 @@ static void logf_(const char* fmt, ...) {
 }
 
 static uint64_t ticks(void) { return svcGetSystemTick(); }
-
-static uint8_t* readFile(const char* path, int* size) {
-  FILE* f = fopen(path, "rb");
-  if(!f) return NULL;
-  fseek(f, 0, SEEK_END);
-  long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  uint8_t* buf = malloc(n);
-  if(!buf || fread(buf, 1, n, f) != (size_t) n) { free(buf); fclose(f); return NULL; }
-  fclose(f);
-  *size = (int) n;
-  return buf;
-}
 
 static void waitForExit(void) {
   printf("\nPress START to exit.\n");
@@ -128,7 +117,7 @@ static void audioInit(void) {
   ndspChnSetRate(0, AUDIO_RATE);
   ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
   float mix[12] = { 1.0f, 1.0f };
-  ndspChnSetMix(0, mix);
+  ndspChnSetMix(0, mix);  // the volume setting is applied by setVolume
   audioMem = linearAlloc(AUDIO_BUFS * AUDIO_FRAME * 4);
   memset(audioMem, 0, AUDIO_BUFS * AUDIO_FRAME * 4);
   memset(waveBufs, 0, sizeof(waveBufs));
@@ -314,7 +303,17 @@ static void pollSave(Ui* ui) {
 }
 
 // ---------------------------------------------------------------------------
-// Battery save
+// Settings, save slots and the game session
+
+#define SETTINGS_PATH DIR_PATH "/settings.ini"
+static Settings settings;
+
+static void setVolume(int volume) {
+  if(!audioOk) return;
+  float v = volume / 100.0f;
+  float mix[12] = { v, v };
+  ndspChnSetMix(0, mix);
+}
 
 static uint32_t sramHash(Snes* s) {
   uint32_t h = 2166136261u;
@@ -322,12 +321,96 @@ static uint32_t sramHash(Snes* s) {
   return h;
 }
 
-static void saveSram(Snes* s) {
+static struct {
+  const uint8_t* rom;
+  size_t romSize;
+  Runtime* rt;
+  Render* render;
+  const char* renderWhere;
+  uint32_t savedHash;
+} game;
+
+// battery save -> the current slot (written safely: a power loss keeps the old file)
+static void saveSram(void) {
   static uint8_t buf[0x20000];
-  int size = snes_saveBattery(s, buf);
+  if(!game.rt) return;
+  int size = snes_saveBattery(game.rt->snes, buf);
   if(size <= 0) return;
-  FILE* f = fopen(SRAM_PATH, "wb");
-  if(f) { fwrite(buf, 1, size, f); fclose(f); }
+  char path[300];
+  slot_path(path, sizeof(path), DIR_PATH, settings.slot, "srm");
+  if(store_writeSafe(path, buf, size)) game.savedHash = sramHash(game.rt->snes);
+  else logf_("could not write %s\n", path);
+}
+
+static void gameStart(int slot) {
+  game.rt = rt_create(game.rom, (int) game.romSize, true);
+  rt_applySettings(game.rt);
+  char path[300];
+  slot_path(path, sizeof(path), DIR_PATH, slot, "srm");
+  size_t n;
+  uint8_t* sram = store_read(path, &n);
+  if(sram) { snes_loadBattery(game.rt->snes, sram, (int) n); free(sram); }
+  game.savedHash = sramHash(game.rt->snes);
+  // Draw on another core: core 2 (New 3DS), else core 1 (system core, needs
+  // a CPU time allowance), else inline on this core.
+  game.renderWhere = "core 2";
+  game.render = render_start(game.rt->snes, 2, RENDER_3DS_BOTTOM);
+  if(!game.render) {
+    APT_SetAppCpuTimeLimit(80);
+    game.render = render_start(game.rt->snes, 1, RENDER_3DS_BOTTOM);
+    game.renderWhere = "core 1";
+  }
+  if(!game.render) game.renderWhere = "inline";
+  logf_("slot %d (%s), render %s\n", slot, sram ? "loaded" : "empty", game.renderWhere);
+}
+
+static void gameStop(void) {
+  render_stop(game.render);
+  game.render = NULL;
+  rt_destroy(game.rt);
+  game.rt = NULL;
+}
+
+static void openSlots(void* ctx) {
+  Ui* ui = ctx;
+  for(int i = 0; i < STORE_SLOTS; i++) slot_info(DIR_PATH, i + 1, &ui->slots[i]);
+}
+
+// sleep / HOME / exit: save the battery file right away
+static volatile bool saveNow, resumed;
+static void onAptEvent(APT_HookType hook, void* param) {
+  (void) param;
+  if(hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT) {
+    if(threadGetCurrent() == NULL) saveSram();  // main thread: the game thread is parked
+    else saveNow = true;
+  } else if(hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
+    resumed = true;
+  }
+}
+
+// ROM check: a wrong dump with code generated from another ROM would crash
+static bool checkRom(uint32_t crc) {
+  bool genMismatch = g_genRomCrc && crc != g_genRomCrc;
+  if(!genMismatch && crc == MP_ROM_CRC) return true;
+  consoleInit(GFX_TOP, NULL);
+  printf("Mario Paint - native 3DS port\n\n");
+  if(genMismatch) {
+    printf("This build was made from a different\nROM dump.\n\n  expected CRC32 %08lX\n  your ROM       %08lX\n\n"
+           "Use the same dump the build was made\nfrom, or rebuild with yours.\n",
+           (unsigned long) g_genRomCrc, (unsigned long) crc);
+    waitForExit();
+    return false;
+  }
+  printf("This is not the expected ROM:\nMario Paint (Japan, USA),\nCRC32 %08X (yours: %08lX).\n\n"
+         "It may not work.\n\nA: start anyway   B: quit\n", MP_ROM_CRC, (unsigned long) crc);
+  while(aptMainLoop()) {
+    hidScanInput();
+    u32 k = hidKeysDown();
+    if(k & KEY_A) return true;
+    if(k & (KEY_B | KEY_START)) return false;
+    gspWaitForVBlank();
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -339,54 +422,60 @@ int main(int argc, char** argv) {
   mkdir("sdmc:/3ds", 0777);
   mkdir(DIR_PATH, 0777);
   logFile = fopen(DIR_PATH "/log.txt", "w");
-  logf_("start\n");
-  int romSize = 0;
-  uint8_t* rom = readFile(DIR_PATH "/rom.sfc", &romSize);
-  if(!rom) rom = readFile(DIR_PATH "/Mario Paint (Japan, USA).sfc", &romSize);
-  if(!rom) {
+  logf_("start %s\n", MP_VERSION);
+  size_t romFileSize = 0;
+  uint8_t* romFile = store_read(DIR_PATH "/rom.sfc", &romFileSize);
+  if(!romFile) romFile = store_read(DIR_PATH "/Mario Paint (Japan, USA).sfc", &romFileSize);
+  if(!romFile) {
     consoleInit(GFX_TOP, NULL);
     printf("Mario Paint - native 3DS port\n\nROM not found. Put your dump at\n" DIR_PATH "/rom.sfc\n");
     waitForExit();
     gfxExit();
     return 0;
   }
+  game.romSize = romFileSize;
+  game.rom = store_romStart(romFile, &game.romSize);
+  uint32_t crc = store_crc32(game.rom, game.romSize);
+  logf_("rom %u bytes, crc %08lX\n", (unsigned) game.romSize, (unsigned long) crc);
+  if(!checkRom(crc)) {
+    free(romFile);
+    gfxExit();
+    return 0;
+  }
 
-  logf_("rom %d bytes\n", romSize);
+  settings_load(&settings, SETTINGS_PATH);
+  slot_migrate(DIR_PATH, DIR_PATH "/mariopaint.srm");
   // both screens: RGB565, double buffered (top: interface, bottom: picture + buttons)
   gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
   gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
   gfxSetDoubleBuffering(GFX_TOP, true);
   gfxSetDoubleBuffering(GFX_BOTTOM, true);
-  Runtime* rt = rt_create(rom, romSize, true);
-  logf_("runtime %p\n", (void*) rt);
-  rt_applySettings(rt);
-  int sramSize;
-  uint8_t* sram = readFile(SRAM_PATH, &sramSize);
-  if(sram) { snes_loadBattery(rt->snes, sram, sramSize); free(sram); }
-  uint32_t savedHash = sramHash(rt->snes);
-
+  irrstInit();  // New 3DS: C-stick, ZL/ZR
   audioInit();
+  setVolume(settings.volume);
   logf_("audio %d\n", audioOk);
-  // Draw on another core: core 2 (New 3DS), else core 1 (system core, needs
-  // a CPU time allowance), else inline on this core.
-  const char* renderWhere = "core 2";
-  Render* render = render_start(rt->snes, 2, RENDER_3DS_BOTTOM);
-  if(!render) {
-    APT_SetAppCpuTimeLimit(80);
-    render = render_start(rt->snes, 1, RENDER_3DS_BOTTOM);
-    renderWhere = "core 1";
-  }
-  if(!render) renderWhere = "inline";
-  logf_("render %s\n", renderWhere);
+  gameStart(settings.slot);
   // Saves (JPEG/MP3 encoding) run on the system core when we may use it.
-  if(render && strcmp(renderWhere, "core 1") != 0 && R_SUCCEEDED(APT_SetAppCpuTimeLimit(50))) saveCore = 1;
-  logf_("saves on core %d\n", saveCore);
+  if(game.render && strcmp(game.renderWhere, "core 1") != 0 && R_SUCCEEDED(APT_SetAppCpuTimeLimit(50))) saveCore = 1;
+  logf_("saves on core %d, generated routines %d\n", saveCore, g_numGenFuncs);
+  aptHookCookie hookCookie;
+  aptHook(&hookCookie, onAptEvent, NULL);
   clearBottom();
-  logf_("generated routines %d\n", g_numGenFuncs);
+
   Ui ui;
-  ui_init(&ui);
+  ui_init(&ui, &settings);
   ui.save = requestSave;
   ui.saveCtx = &ui;
+  ui.onOpenSlots = openSlots;
+  snprintf(ui.about[0], 40, "MARIO PAINT 3DS  VERSION %s", MP_VERSION);
+  snprintf(ui.about[1], 40, "NATIVE PORT OF MARIO PAINT (SNES)");
+  snprintf(ui.about[3], 40, "HARDWARE: LAKESNES BY ANGELO_WF (MIT)");
+  snprintf(ui.about[4], 40, "MP3: SHINE ENCODER (LGPL)");
+  snprintf(ui.about[5], 40, "REFERENCE: MARIO PAINT DISASSEMBLY");
+  snprintf(ui.about[6], 40, "  BY YOSHIFANATIC1");
+  snprintf(ui.about[8], 40, "ROM CRC32 %08lX", (unsigned long) crc);
+  snprintf(ui.about[9], 40, "NATIVE ROUTINES %d", g_numGenFuncs);
+  snprintf(ui.about[10], 40, "BUILT %s", __DATE__);
   const uint16_t* cur = NULL;  // newest picture (render thread layout), for the interface
   char status[48];
   snprintf(status, sizeof(status), audioOk ? "STARTING" : "NO SOUND: NEED DSPFIRM.CDC");
@@ -398,9 +487,9 @@ int main(int argc, char** argv) {
   unsigned tick = 0;
   struct stat st;
   bool debugShots = stat(DIR_PATH "/debug-shots", &st) == 0;
-  // Adaptive frame skip: if emulating a frame takes longer than a 3DS frame,
-  // skip drawing the next one (at most 2 in a row) so the game and the sound
-  // keep full speed.
+  // Adaptive frame skip (only without a render thread): if emulating a frame
+  // takes longer than a 3DS frame, skip drawing the next one (at most 2 in a
+  // row) so the game and the sound keep full speed.
   const u64 frameBudget = SYSCLOCK_ARM11 / 60;
   // Pace to the SNES frame rate (60.0988 Hz) with a deadline: a slow frame is
   // made up by not sleeping after the next ones, instead of losing a vblank.
@@ -408,25 +497,60 @@ int main(int argc, char** argv) {
   double deadline = (double) svcGetSystemTick();
   int skipRun = 0;
   bool skipNext = false;
-  while(aptMainLoop()) {
+  bool quit = false;
+  while(!quit && aptMainLoop()) {
+    if(saveNow) { saveNow = false; saveSram(); }
+    if(resumed) { resumed = false; deadline = (double) svcGetSystemTick(); }
     hidScanInput();
-    u32 held = hidKeysHeld();
+    irrstScanInput();
+    u32 held = hidKeysHeld() | irrstKeysHeld();
     if((held & KEY_START) && (held & KEY_SELECT)) break;
+    UiInput in = { 0 };
     touchPosition tp = { 0, 0 };
-    bool touching = held & KEY_TOUCH;
-    if(touching) hidTouchRead(&tp);
+    in.touching = held & KEY_TOUCH;
+    if(in.touching) hidTouchRead(&tp);
+    in.x = tp.px;
+    in.y = tp.py;
+    circlePosition cs = { 0, 0 };
+    irrstCstickRead(&cs);
+    in.cstickX = cs.dx;
+    in.cstickY = cs.dy;
     const u32 rightKeys = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B | KEY_X | KEY_Y;
-    unsigned keys = ((held & (KEY_L | KEY_R)) ? UI_KEY_DOTTED : 0) | ((held & rightKeys) ? UI_KEY_RIGHT : 0);
-    // side buttons, or the game (the cursor is placed only while the stylus
-    // is down; otherwise the game keeps control of it)
+    in.keys = ((held & (KEY_L | KEY_R)) ? UI_KEY_DOTTED : 0) | ((held & rightKeys) ? UI_KEY_RIGHT : 0) |
+              ((held & KEY_START) ? UI_KEY_START : 0) | ((held & KEY_B) ? UI_KEY_B : 0) |
+              ((held & KEY_ZL) ? UI_KEY_ZL : 0) | ((held & KEY_ZR) ? UI_KEY_ZR : 0);
     pollSave(&ui);
-    ui_frame(&ui, rt, touching, tp.px, tp.py, keys, cur);
+    ui_frame(&ui, game.rt, &in, cur);
+    switch(ui.action) {
+      case UI_ACT_QUIT: quit = true; break;
+      case UI_ACT_SETTINGS: setVolume(settings.volume); settings_save(&settings, SETTINGS_PATH); break;
+      case UI_ACT_LOAD_SLOT:
+        saveSram();
+        if(cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+        gameStop();
+        settings.slot = ui.actionSlot;
+        settings_save(&settings, SETTINGS_PATH);
+        gameStart(settings.slot);
+        ui_init(&ui, &settings);  // fresh interface state for the restarted game
+        ui.save = requestSave;
+        ui.saveCtx = &ui;
+        ui.onOpenSlots = openSlots;
+        cur = NULL;
+        clearBottom();
+        deadline = (double) svcGetSystemTick();
+        break;
+    }
+    ui.action = UI_ACT_NONE;
+    if(quit) break;
 
     u64 t0 = svcGetSystemTick();
-    bool show;
-    if(render) {
-      rt_runFrame(rt);
-      const uint16_t* f = render_latest(render);  // newest finished frame, if any
+    bool show = false, paused = ui_paused(&ui);
+    if(paused) {
+      show = cur != NULL;  // a menu is open: keep showing the last picture under it
+      if(show) showFrame(cur);
+    } else if(game.render) {
+      rt_runFrame(game.rt);
+      const uint16_t* f = render_latest(game.render);  // newest finished frame, if any
       show = f != NULL;
       if(show) {
         cur = f;
@@ -434,11 +558,11 @@ int main(int argc, char** argv) {
       }
     } else {
       ppu_skipRender = skipNext;
-      rt_runFrame(rt);
+      rt_runFrame(game.rt);
       show = !skipNext;
-      if(show) blitFrame(rt->snes->ppu);
+      if(show) blitFrame(game.rt->snes->ppu);
     }
-    audioFrame(rt->snes, ui.recordSong);
+    if(!paused) audioFrame(game.rt->snes, ui.recordSong);
     if(ui.songDone) {
       ui.songDone = false;
       saveSong(&ui);
@@ -448,15 +572,16 @@ int main(int argc, char** argv) {
 
     if(show) {
       drawn++;
-      ui_drawBottom(&ui, rt, (uint16_t*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL));
+      ui_drawBottom(&ui, game.rt, (uint16_t*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL));
     }
     bool top = (++tick & 1) == 0;  // the top screen at 30 Hz
-    if(top) ui_drawTop(&ui, rt, (uint16_t*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), cur, status);
+    if(top) ui_drawTop(&ui, game.rt, (uint16_t*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), cur, status);
     if(show || top) gfxFlushBuffers();
     if(show) gfxScreenSwapBuffers(GFX_BOTTOM, false);
     if(debugShots && tick == 1500 && cur) requestSave(&ui, cur);  // exercise SAVE PHOTO once
     if(debugShots && tick == 1800) ui.recordSong = true;            // and a 5-second recording
     if(debugShots && tick == 2100) { ui.recordSong = false; ui.songDone = true; }
+    if(debugShots && tick == 2400) { ui.action = UI_ACT_LOAD_SLOT; ui.actionSlot = settings.slot % STORE_SLOTS + 1; }  // and a slot switch
     if(debugShots && top && tick % 600 == 0) {
       char path[64];
       snprintf(path, sizeof(path), DIR_PATH "/shot%u_top.bmp", tick / 600);
@@ -466,7 +591,7 @@ int main(int argc, char** argv) {
     }
     if(top) gfxScreenSwapBuffers(GFX_TOP, false);
     bool slow = spent > frameBudget;
-    skipNext = !render && slow && skipRun < 2;
+    skipNext = !game.render && slow && skipRun < 2;
     skipRun = skipNext ? skipRun + 1 : 0;
     deadline += framePeriod;
     double now0 = (double) svcGetSystemTick();
@@ -484,7 +609,7 @@ int main(int argc, char** argv) {
       snprintf(status, sizeof(status), "%.0f FPS  %.1f MS%s", frames / secs, ms, audioOk ? "" : "  NO SOUND");
       double toMs = 1000.0 / SYSCLOCK_ARM11 / frames;
       uint32_t rDrawn = 0, rSkipped = 0;
-      if(render) render_stats(render, &rDrawn, &rSkipped);
+      if(game.render) render_stats(game.render, &rDrawn, &rSkipped);
       logf_("%.1f fps, %.1f drawn, %.1f ms (ppu %.1f, apu %.1f), render %u/%u skipped\n", frames / secs,
             drawn / secs, ms, g_prof.ppu * toMs, g_prof.apu * toMs, (unsigned) rSkipped,
             (unsigned) (rDrawn + rSkipped));
@@ -493,8 +618,10 @@ int main(int argc, char** argv) {
       drawn = 0;
       busyTicks = 0;
       lastReport = now;
-      uint32_t h = sramHash(rt->snes);
-      if(h != savedHash) { saveSram(rt->snes); savedHash = h; }
+      if(sramHash(game.rt->snes) != game.savedHash) {
+        saveSram();
+        if(cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+      }
     }
   }
 
@@ -507,11 +634,14 @@ int main(int argc, char** argv) {
     break;
   }
   logf_("exit\n");
-  render_stop(render);
-  saveSram(rt->snes);
+  saveSram();
+  if(cur) slot_saveThumb(DIR_PATH, settings.slot, cur);
+  settings_save(&settings, SETTINGS_PATH);
+  aptUnhook(&hookCookie);
+  gameStop();
   audioExit();
-  rt_destroy(rt);
-  free(rom);
+  irrstExit();
+  free(romFile);
   gfxExit();
   return 0;
 }

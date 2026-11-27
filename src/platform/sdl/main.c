@@ -166,6 +166,7 @@ static Render* g_render;  // --render-thread
 
 // --ui: the 3DS interface, with 3DS-layout buffers
 static Ui g_ui;
+static Settings g_settings;
 static uint16_t g_uiFrame[256 * 240], g_uiTop[UI_TOP_W * UI_H], g_uiBottom[UI_BOT_W * UI_H];
 
 static void uiPicture(Snes* s) {
@@ -207,6 +208,11 @@ static void uiScreenshot(const Options* o, Runtime* rt, const char* tag, uint32_
 static uint64_t audioHashVal = 14695981039346656037ull;  // --audio-hash
 
 static Runtime* g_uiRt;
+
+static void uiOpenSlots(void* ctx) {
+  const Options* o = ctx;
+  for(int i = 0; i < STORE_SLOTS; i++) slot_info(o->out, i + 1, &g_ui.slots[i]);
+}
 
 // --ui SAVE: the photo goes to <out>/DCIM/100NIN03
 static void uiSave(void* ctx, const uint16_t* frame) {
@@ -330,9 +336,12 @@ int main(int argc, char** argv) {
   rt_applySettings(main_);
   if(o.ui) {
     if(!o.headless) { fprintf(stderr, "--ui needs --headless\n"); return 1; }
-    ui_init(&g_ui);
+    settings_default(&g_settings);
+    ui_init(&g_ui, &g_settings);
     g_ui.save = uiSave;
     g_ui.saveCtx = &o;
+    g_ui.onOpenSlots = uiOpenSlots;
+    snprintf(g_ui.about[0], sizeof(g_ui.about[0]), "MARIO PAINT 3DS %s (DESKTOP)", MP_VERSION);
     g_uiRt = main_;
   }
   const char* strokes = o.strokes ? o.strokes : o.touch ? "connected" : "original";
@@ -467,20 +476,32 @@ int main(int argc, char** argv) {
     }
     movie_write(&rec, &fr);
 
-    if(o.ui && (fr.buttons & MOVIE_ABSOLUTE)) {
+    if(o.ui && ((fr.buttons & MOVIE_ABSOLUTE) || fr.pad || ui_paused(&g_ui))) {
       // the 3DS interface: stylus = touch with the left button (relative
       // mouse frames, e.g. a script's title-screen click, go to the game)
       uiPicture(main_->snes);
       bool raw = fr.buttons & MOVIE_UIRAW;
-      bool touching = (fr.buttons & MOVIE_ABSOLUTE) && (fr.buttons & 1);
-      int x = raw ? fr.dx : fr.dx + UI_GAME_X, y = raw ? fr.dy : fr.dy + UI_GAME_Y;
-      // script "hold": l/r = the 3DS L/R keys; pad/a/b/x/y = right button
-      unsigned keys = ((fr.pad & 0xc00) ? UI_KEY_DOTTED : 0) | ((fr.pad & 0x3f3) ? UI_KEY_RIGHT : 0);
-      ui_frame(&g_ui, main_, touching, x, y, keys, g_uiFrame);
+      UiInput in = { 0 };
+      in.touching = (fr.buttons & MOVIE_ABSOLUTE) && (fr.buttons & 1);
+      in.x = raw ? fr.dx : fr.dx + UI_GAME_X;
+      in.y = raw ? fr.dy : fr.dy + UI_GAME_Y;
+      // script "hold" (LakeSnes bit order b y select start up down left right a x l r):
+      // l/r = L/R, start = START, select = ZL, y = ZR, b = B; pad/a/b/x/y = right button
+      in.keys = ((fr.pad & 0xc00) ? UI_KEY_DOTTED : 0) | ((fr.pad & 0x3f3) ? UI_KEY_RIGHT : 0) |
+                ((fr.pad & 8) ? UI_KEY_START : 0) | ((fr.pad & 4) ? UI_KEY_ZL : 0) | ((fr.pad & 2) ? UI_KEY_ZR : 0) |
+                ((fr.pad & 1) ? UI_KEY_B : 0);
+      ui_frame(&g_ui, main_, &in, g_uiFrame);
+      if(g_ui.action) {
+        printf("[ui] action %d slot %d (settings: dots %d zoom %d volume %d left %d fps %d)\n", g_ui.action,
+               g_ui.actionSlot, g_settings.dotsDefault, g_settings.zoom, g_settings.volume, g_settings.leftHanded,
+               g_settings.showFps);
+        if(g_ui.action == UI_ACT_LOAD_SLOT) g_settings.slot = g_ui.actionSlot;  // desktop: no restart
+        g_ui.action = UI_ACT_NONE;
+      }
     } else {
       applyInput(main_, &fr);
     }
-    rt_runFrame(main_);
+    if(!(o.ui && ui_paused(&g_ui))) rt_runFrame(main_);
     if(o.ui) {
       // SAVE SONG: collect the sound output (32000 Hz: 532.5 samples a frame)
       static SongRec rec;
