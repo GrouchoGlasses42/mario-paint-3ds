@@ -56,8 +56,8 @@ PHOTO: the JPEG encoder in
 Make/Model. In the music composer
 (screen 11) it is SAVE SONG: it clicks the composer's PLAY (and STOP first if
 a song is playing), records the sound output while $0EB2 (playing) is set plus
-one second, and writes `songs/SONG_####.WAV` and `sdmc:/Music/Mario
-Paint/SONG_####.MP3` (shine, LGPL, `src/third_party/shine`) on the same thread.
+one second, and encodes `sdmc:/Music/Mario Paint/SONG_####.MP3` (shine, LGPL,
+`src/third_party/shine`) on the same thread.
 Saves run on the system core (core 1, 50% allowance) when the renderer is on
 core 2, else at low priority on the main core. Top screen: magnified view
 around the cursor and a panel (tool, colours, stroke style, status). Game
@@ -132,7 +132,7 @@ bulk cycle stepping is bit-exact.
    brush) replacing generated ones over time, for readability and touch-specific
    behaviour.
 7. ~~3DS polish~~: top screen, connected and dotted strokes, photo export
-   (JPEG for the Camera album), song export (WAV and MP3), save states, START
+   (JPEG for the Camera album), song export (MP3), save states, START
    menu with settings and about, ZL/ZR undo, C-stick and Circle Pad
    look-around, left-handed mode, safe saves and APT hooks, ROM check, icon
    and jingle from the ROM, banner from the Logopedia logo, HOME Menu details

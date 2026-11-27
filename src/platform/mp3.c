@@ -1,4 +1,5 @@
 // Song recordings as MP3 files, see mp3.h.
+#include <dirent.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -30,9 +31,25 @@ static void writeId3(FILE* f, int number) {
   fwrite(t, 1, n, f);
 }
 
-bool mp3_saveSong(const char* dir, const SongRec* r, int rate, int number, volatile float* progress) {
+static int nextNumber(const char* dir) {
+  int best = 0;
+  DIR* d = opendir(dir);
+  if(!d) return 1;
+  struct dirent* e;
+  while((e = readdir(d))) {
+    int n;
+    char ext[8];
+    if(sscanf(e->d_name, "SONG_%4d.%3s", &n, ext) == 2 && n > best) best = n;
+  }
+  closedir(d);
+  return best + 1;
+}
+
+bool mp3_saveSong(const char* dir, const SongRec* r, int rate, char* name, int nameLen, volatile float* progress) {
   if(!r->frames || shine_check_config(rate, 160) < 0) return false;
   mkdir(dir, 0777);
+  int number = nextNumber(dir);
+  if(number > 9999) return false;
   char path[300];
   snprintf(path, sizeof(path), "%s/SONG_%04d.MP3", dir, number);
   shine_config_t cfg;
@@ -64,5 +81,7 @@ bool mp3_saveSong(const char* dir, const SongRec* r, int rate, int number, volat
   if(ok && written > 0) ok = fwrite(out, 1, written, f) == (size_t) written;
   shine_close(enc);
   ok = (fclose(f) == 0) && ok;
+  if(!ok) remove(path);  // no half-written song
+  if(ok && name) snprintf(name, nameLen, "SONG_%04d.MP3", number);
   return ok;
 }

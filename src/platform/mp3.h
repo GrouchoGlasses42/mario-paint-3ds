@@ -5,11 +5,12 @@
 
 #include <stdbool.h>
 
-#include "wav.h"
+#include "songrec.h"
 
-// Write dir/SONG_<number>.MP3 (creating dir; its parent must exist), 160 kbps
-// stereo, with an ID3 tag (title "Song <number>", album "Mario Paint").
-// `progress`, if set, receives the fraction encoded (0-1) as it goes.
-bool mp3_saveSong(const char* dir, const SongRec* r, int rate, int number, volatile float* progress);
+// Write the next free dir/SONG_####.MP3 (creating dir; its parent must
+// exist), 160 kbps stereo, with an ID3 tag (title "Song ####", album
+// "Mario Paint"). On success the file name is written to name. `progress`, if
+// set, receives the fraction encoded (0-1) as it goes.
+bool mp3_saveSong(const char* dir, const SongRec* r, int rate, char* name, int nameLen, volatile float* progress);
 
 #endif

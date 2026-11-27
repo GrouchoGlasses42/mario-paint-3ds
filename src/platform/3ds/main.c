@@ -10,7 +10,7 @@
 //   mariopaint.srm                               battery save
 //   slot1.state .. slot5.state, slotN.thm        save states (whole machine, thumbnails)
 //   settings.ini                                 settings
-//   songs/SONG_####.WAV, log.txt
+//   log.txt                                      startup steps, fps, exit timings
 // Photos go to sdmc:/DCIM/100NIN03, song MP3s to sdmc:/Music/Mario Paint.
 //
 // Controls: see ui.h; START + SELECT = save and quit.
@@ -28,7 +28,6 @@
 #include "render.h"
 #include "ui.h"
 #include "photo.h"
-#include "wav.h"
 #include "mp3.h"
 #include "store.h"
 
@@ -206,8 +205,8 @@ static void saveBmp(const char* path, const u16* fb, int w) {
 // SAVE PHOTO: the JPEG is encoded on a low-priority thread (it uses the main
 // core's idle time between frames), so the game keeps running.
 
-// SAVE SONG: the recording is handed to the same thread and written as
-// sdmc:/3ds/mariopaint/songs/SONG_####.WAV.
+// SAVE SONG: the recording is handed to the same thread and encoded as
+// sdmc:/Music/Mario Paint/SONG_####.MP3 (for the 3DS Sound app).
 
 static uint32_t romCrc;  // states record the ROM they belong to
 
@@ -220,7 +219,6 @@ static struct {
   uint16_t frame[256 * 240];
   SongRec rec;
   char name[32];
-  bool mp3ok;
   volatile float progress;  // MP3 encoding
   u64 started;
 } saveJob;
@@ -233,13 +231,9 @@ static void saveThread(void* arg) {
     slot_saveThumb(DIR_PATH, saveJob.stateSlot, saveJob.frame);
     snprintf(saveJob.name, sizeof(saveJob.name), "STATE %d", saveJob.stateSlot);
   } else if(saveJob.song) {
-    // WAV in the app folder, MP3 in sdmc:/Music for the 3DS Sound app
-    ok = wav_saveSong(DIR_PATH "/songs", &saveJob.rec, AUDIO_RATE, saveJob.name, sizeof(saveJob.name));
-    int number = 0;
-    if(ok) sscanf(saveJob.name, "SONG_%d", &number);
     mkdir("sdmc:/Music", 0777);
     saveJob.progress = 0;
-    saveJob.mp3ok = ok && mp3_saveSong("sdmc:/Music/Mario Paint", &saveJob.rec, AUDIO_RATE, number, &saveJob.progress);
+    ok = mp3_saveSong("sdmc:/Music/Mario Paint", &saveJob.rec, AUDIO_RATE, saveJob.name, sizeof(saveJob.name), &saveJob.progress);
     songrec_free(&saveJob.rec);
   } else {
     ok = photo_save("sdmc:", saveJob.frame, saveJob.name, sizeof(saveJob.name));
@@ -341,8 +335,7 @@ static void pollSave(Ui* ui) {
     free(saveJob.stateBuf);
     saveJob.stateBuf = NULL;
     snprintf(msg, sizeof(msg), st == 2 ? "%s SAVED" : "%s NOT SAVED", saveJob.name);
-  } else if(st == 2 && saveJob.song) snprintf(msg, sizeof(msg), "SAVED %.9s %s", saveJob.name, saveJob.mp3ok ? "WAV+MP3" : "(NO MP3)");
-  else if(st == 2) snprintf(msg, sizeof(msg), "SAVED %s", saveJob.name);
+  } else if(st == 2) snprintf(msg, sizeof(msg), "SAVED %s", saveJob.name);
   else snprintf(msg, sizeof(msg), "SAVE FAILED");
   logf_("%s (%.1f s)\n", msg, (double) (svcGetSystemTick() - saveJob.started) / SYSCLOCK_ARM11);
   ui_message(ui, msg, 240);

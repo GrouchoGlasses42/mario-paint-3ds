@@ -17,16 +17,6 @@ The software reads the graphics, the samples, the music and the code from the
 ROM. It reads some of this data when it runs. It reads the code when you build
 it (`gen/`).
 
-> **CAUTION:** Do not commit the ROM or the files that you make from it. Do
-> not give these files to other persons. These files are:
->
-> - `gen/` (the generated code)
-> - `mariopaint.cia` and `mariopaint.3dsx` (they contain `gen/`)
-> - `res/3ds/local/` (the icon and the jingle from the ROM)
-> - traces, screenshots and recordings
->
-> The `.gitignore` file keeps these files out of the repository.
-
 ## How the port operates
 
 - [LakeSnes](https://github.com/angelo-wf/LakeSnes) supplies the SNES
@@ -72,9 +62,6 @@ SDL2 is not necessary for the 3DS version.
 5. Copy the DSP firmware to `sdmc:/3ds/dspfirm.cdc`. Without this file, there
    is no sound. To get the file, run the DSP1 homebrew one time.
 
-> **CAUTION:** `mariopaint.cia` and `mariopaint.3dsx` contain code and art
-> from your ROM. Keep them for your own use only.
-
 The script does these steps:
 
 1. It examines the ROM.
@@ -102,11 +89,6 @@ background transparent.
 To use a different logo, save it as `res/3ds/local/logo.png`. On macOS, a
 `.webp` file is also possible: the script changes it to PNG with `sips`. Git
 ignores the `res/3ds/local/` folder.
-
-> **NOTE:** The boot splash is the "homebrew" splash of makerom. You cannot
-> change it. The HOME Menu examines an HMAC of the splash file, and the key of
-> this HMAC is a secret in the HOME Menu code. With a different splash file,
-> the HOME Menu stops.
 
 ### Build by hand
 
@@ -146,10 +128,9 @@ buttons:
 - **SAVE SONG**: In the music composer, this button replaces SAVE PHOTO. It
   pushes the PLAY button of the game and records the song from the start. The
   recording stops 1 second after the end of the song. The button saves the
-  song in two files:
-  - `sdmc:/3ds/mariopaint/songs/SONG_####.WAV` (32 kHz, 16-bit, stereo)
-  - `sdmc:/Music/Mario Paint/SONG_####.MP3` (160 kbps, for the 3DS Sound
-    application)
+  song as an MP3 file (160 kbps, stereo) in
+  `sdmc:/Music/Mario Paint/SONG_####.MP3`. You can play the song in the 3DS
+  Sound application.
 
   To stop the recording before the end, push the button again (REC/STOP).
   With LOOP on, you must do this.
@@ -190,7 +171,6 @@ All the files are in `sdmc:/3ds/mariopaint/`.
 | `slot1.state` to `slot5.state` | The save states. |
 | `slot1.thm` to `slot5.thm` | The thumbnails of the save states. |
 | `settings.ini` | The settings. |
-| `songs/` | The songs, as WAV files. |
 | `log.txt` | The startup steps, the fps (one time each second) and the exit times. |
 
 The software writes the battery save only when it changes. It also writes it
@@ -202,10 +182,6 @@ Each save state contains the CRC32 of the ROM. The software does not load a
 state from a different ROM or a different state format.
 
 When you report a problem, include `log.txt`.
-
-> **NOTE:** Version 1.0 had battery-save slots (`slotN.srm`). The software
-> copies the slot that was in use to `mariopaint.srm`. It does not delete
-> the old files.
 
 A build with generated code starts only with the ROM that it was made from.
 `gen/` contains the CRC32 of that ROM.

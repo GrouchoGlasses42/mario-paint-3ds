@@ -1,7 +1,7 @@
-// Song recordings: 16-bit stereo samples collected frame by frame, saved as
-// WAV files (next free SONG_####.WAV in a folder).
-#ifndef PLATFORM_WAV_H
-#define PLATFORM_WAV_H
+// Song recordings: 16-bit stereo samples collected frame by frame (saved as
+// MP3 files, see mp3.h).
+#ifndef PLATFORM_SONGREC_H
+#define PLATFORM_SONGREC_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -16,8 +16,5 @@ typedef struct SongRec {
 
 void songrec_append(SongRec* r, const int16_t* stereo, int frames);
 void songrec_free(SongRec* r);
-// Write dir/SONG_####.WAV (creating dir). On success the file name is
-// written to name.
-bool wav_saveSong(const char* dir, const SongRec* r, int rate, char* name, int nameLen);
 
 #endif

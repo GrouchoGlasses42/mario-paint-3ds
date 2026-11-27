@@ -48,7 +48,6 @@
 #include "render.h"
 #include "ui.h"
 #include "photo.h"
-#include "wav.h"
 #include "mp3.h"
 #include "script.h"
 #include "trace.h"
@@ -558,18 +557,14 @@ int main(int argc, char** argv) {
       if(g_ui.songDone) {
         g_ui.songDone = false;
         char dir[512], name[32], msg[48];
-        snprintf(dir, sizeof(dir), "%s/songs", o.out);
         mkdir(o.out, 0755);
-        bool ok = wav_saveSong(dir, &rec, 32000, name, sizeof(name));
-        int number = 0;
-        if(ok) sscanf(name, "SONG_%d", &number);
         snprintf(dir, sizeof(dir), "%s/Music", o.out);
         mkdir(dir, 0755);
         snprintf(dir, sizeof(dir), "%s/Music/Mario Paint", o.out);
         clock_t t0 = clock();
-        bool mp3 = ok && mp3_saveSong(dir, &rec, 32000, number, NULL);
+        bool ok = mp3_saveSong(dir, &rec, 32000, name, sizeof(name), NULL);
         double secs = (double) (clock() - t0) / CLOCKS_PER_SEC;
-        snprintf(msg, sizeof(msg), ok ? "SAVED %s%s" : "SONG SAVE FAILED", name, mp3 ? " + MP3" : "");
+        snprintf(msg, sizeof(msg), ok ? "SAVED %s" : "SONG SAVE FAILED", name);
         printf("[ui] %s (%.1f s of audio, MP3 encoded in %.2f s)\n", msg, rec.frames / 32000.0, secs);
         ui_message(&g_ui, msg, 180);
         songrec_free(&rec);
