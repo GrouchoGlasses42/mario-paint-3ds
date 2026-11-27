@@ -1,0 +1,271 @@
+# Desktop --ui: stroke style switches mid-stroke (L = dots while held).
+#   mp --headless --ui --script=tests/scripts/ui_stroke_switch.txt rom
+# Expect, with no diagonal joins between the parts:
+#   left:   one stroke: lines, dots (L held), lines again (L released)
+#   middle: one stroke: dots, then lines
+#   right:  a dotted stroke, then a line stroke that starts one frame after
+#           L and the stylus are released together
+wait 760
+move 92 158
+until 880
+click
+until 1750
+tap 184 13   # pencil
+wait 10
+touch 20 50
+press
+wait 1
+touch 24 50
+wait 1
+touch 28 50
+wait 1
+touch 32 50
+wait 1
+touch 36 50
+wait 1
+touch 40 50
+wait 1
+touch 44 50
+wait 1
+touch 48 50
+wait 1
+touch 52 50
+wait 1
+touch 56 50
+wait 1
+touch 60 50
+wait 1
+touch 64 50
+wait 1
+touch 68 50
+wait 1
+touch 72 50
+wait 1
+touch 76 50
+wait 1
+touch 80 50
+wait 1
+hold l
+touch 80 53
+wait 1
+touch 80 57
+wait 1
+touch 80 61
+wait 1
+touch 80 65
+wait 1
+touch 80 69
+wait 1
+touch 80 73
+wait 1
+touch 80 77
+wait 1
+touch 80 81
+wait 1
+touch 80 85
+wait 1
+touch 80 88
+wait 1
+touch 80 92
+wait 1
+touch 80 96
+wait 1
+touch 80 100
+wait 1
+touch 80 104
+wait 1
+touch 80 108
+wait 1
+touch 80 112
+wait 1
+touch 80 116
+wait 1
+touch 80 120
+wait 1
+hold none
+touch 77 123
+wait 1
+touch 74 126
+wait 1
+touch 72 130
+wait 1
+touch 69 133
+wait 1
+touch 66 136
+wait 1
+touch 64 140
+wait 1
+touch 61 143
+wait 1
+touch 58 146
+wait 1
+touch 56 150
+wait 1
+touch 53 153
+wait 1
+touch 50 156
+wait 1
+touch 48 160
+wait 1
+touch 45 163
+wait 1
+touch 42 166
+wait 1
+touch 40 170
+wait 1
+release
+wait 10
+hold l
+touch 110 50
+press
+wait 1
+touch 113 50
+wait 1
+touch 116 50
+wait 1
+touch 120 50
+wait 1
+touch 123 50
+wait 1
+touch 126 50
+wait 1
+touch 130 50
+wait 1
+touch 133 50
+wait 1
+touch 136 50
+wait 1
+touch 140 50
+wait 1
+touch 143 50
+wait 1
+touch 146 50
+wait 1
+touch 150 50
+wait 1
+hold none
+touch 150 54
+wait 1
+touch 150 59
+wait 1
+touch 150 64
+wait 1
+touch 150 69
+wait 1
+touch 150 74
+wait 1
+touch 150 78
+wait 1
+touch 150 83
+wait 1
+touch 150 88
+wait 1
+touch 150 93
+wait 1
+touch 150 98
+wait 1
+touch 150 102
+wait 1
+touch 150 107
+wait 1
+touch 150 112
+wait 1
+touch 150 117
+wait 1
+touch 150 122
+wait 1
+touch 150 126
+wait 1
+touch 150 131
+wait 1
+touch 150 136
+wait 1
+touch 150 141
+wait 1
+touch 150 146
+wait 1
+touch 150 150
+wait 1
+touch 150 155
+wait 1
+touch 150 160
+wait 1
+touch 150 165
+wait 1
+touch 150 170
+wait 1
+release
+wait 10
+hold l
+touch 180 50
+press
+wait 1
+touch 183 52
+wait 1
+touch 187 55
+wait 1
+touch 191 58
+wait 1
+touch 194 60
+wait 1
+touch 198 63
+wait 1
+touch 202 66
+wait 1
+touch 205 68
+wait 1
+touch 209 71
+wait 1
+touch 213 74
+wait 1
+touch 216 76
+wait 1
+touch 220 79
+wait 1
+touch 224 82
+wait 1
+touch 227 84
+wait 1
+touch 231 87
+wait 1
+touch 235 90
+wait 1
+hold none
+release
+wait 1
+touch 180 120
+press
+wait 1
+touch 183 123
+wait 1
+touch 187 126
+wait 1
+touch 191 130
+wait 1
+touch 194 133
+wait 1
+touch 198 136
+wait 1
+touch 202 140
+wait 1
+touch 205 143
+wait 1
+touch 209 146
+wait 1
+touch 213 150
+wait 1
+touch 216 153
+wait 1
+touch 220 156
+wait 1
+touch 224 160
+wait 1
+touch 227 163
+wait 1
+touch 231 166
+wait 1
+touch 235 170
+wait 1
+release
+wait 10
+shot stroke_switch

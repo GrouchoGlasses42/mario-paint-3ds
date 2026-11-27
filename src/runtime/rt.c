@@ -820,11 +820,14 @@ void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool rig
   input_mouseButtons(s->input1, left, right);
   s->input2->currentState = pad;
   if(rt->strokeMode != STROKE_ORIGINAL) {
-    // A connected stroke needs its start point, set up when the stroke
-    // begins: the mode follows the request between strokes, and mid-stroke
-    // only switches to dots (always safe).
+    // The mode follows the request, also mid-stroke. In dotted mode the game
+    // does not update the previous point of a connected stroke ($26/$28), so
+    // when lines come back while the button was held, the next line must
+    // start from the last dot instead (mp_00AF5A, via strokeResync).
     bool want = rt->strokeMode == STROKE_CONNECTED;
-    if(!left || !want) rt->strokeConnected = want;
+    rt->strokeResync = want && !rt->strokeConnected && rt->strokeLeft;
+    rt->strokeConnected = want;
+    rt->strokeLeft = left;
     s->ram[STROKE_FLAG_ADR] = rt->strokeConnected;
     s->ram[STROKE_FLAG_ADR + 1] = 0;
   }
@@ -840,6 +843,11 @@ bool rt_loadState(Runtime* rt, uint8_t* buf, int size) {
   return true;
 }
 bool rt_strokesEnhanced(void) { return g_rt && g_rt->strokeMode != STROKE_ORIGINAL; }
+bool rt_takeStrokeResync(void) {
+  if(!g_rt || !g_rt->strokeResync) return false;
+  g_rt->strokeResync = false;
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // Lifecycle

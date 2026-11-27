@@ -105,6 +105,8 @@ struct Runtime {
   bool vblankSeen;
   int strokeMode;          // STROKE_*
   bool strokeConnected;    // mode of the current stroke
+  bool strokeLeft;         // left button at the last input (a stroke in progress)
+  bool strokeResync;       // dots -> lines mid-stroke this frame (see mp_00AF5A)
   uint32_t yields;     // frames handed to the frontend
 };
 
@@ -153,6 +155,9 @@ int rt_saveState(Runtime* rt, uint8_t* buf);   // buf NULL: size needed
 bool rt_loadState(Runtime* rt, uint8_t* buf, int size);
 void rt_setStrokeMode(Runtime* rt, int mode);
 bool rt_strokesEnhanced(void);  // current runtime's mode is not STROKE_ORIGINAL
+// The stroke switched from dots back to lines this frame, mid-stroke (or as
+// it ends): the game's previous point for the line is stale. Clears the flag.
+bool rt_takeStrokeResync(void);
 
 // Native code helpers (also used by hand ports).
 void rt_frameCheck(void);  // at instruction boundaries: hand the frame to the frontend at vblank

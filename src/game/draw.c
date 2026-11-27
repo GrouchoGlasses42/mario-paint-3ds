@@ -36,6 +36,10 @@ static void runOriginal(uint32_t adr, bool frozen) {
 
 static uint16_t returnAddress(void) { return RAM16((g_cpu->sp + 1) & 0xffff); }
 
+// Last freehand dot (each dotted frame stamps at the cursor via $00:B051,
+// called from $00:AAF7), where lines resume after a switch from dots.
+static int lastDotX, lastDotY;
+
 // Brush stamp size in pixels (measured: pencil 2, medium 8, large 14, Mario
 // brush 16, spray 14).
 static int brushSize(void) {
@@ -72,6 +76,12 @@ void mp_00AF5A(void) {
   }
   int x0 = (int16_t) DP16(0x3E), y0 = (int16_t) DP16(0x40);
   int x1 = (int16_t) DP16(0x42), y1 = (int16_t) DP16(0x44);
+  if(rt_takeStrokeResync()) {
+    // lines again after dots, mid-stroke: the game's start point is where
+    // the dots began; continue from the last dot instead
+    x0 = lastDotX;
+    y0 = lastDotY;
+  }
   int dx = x1 - x0, dy = y1 - y0;
   int n = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
   // close enough for smooth edges; on very fast segments (more than ~24
@@ -106,6 +116,10 @@ void mp_00AF5A(void) {
 void mp_00B051(void) {
   static int lastX, lastY;
   static uint32_t lastFrame;
+  if(returnAddress() == 0xAAF9) {
+    lastDotX = (int16_t) DP16(0x86);
+    lastDotY = (int16_t) DP16(0x88);
+  }
   if(returnAddress() == 0xAAF9 && rt_strokesEnhanced() && RAM16(STROKE_FLAG_ADR) == 0) {
     int x = (int16_t) DP16(0x86), y = (int16_t) DP16(0x88);
     uint32_t frame = g_snes->frames;

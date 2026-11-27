@@ -90,6 +90,7 @@ void ui_init(Ui* ui, Settings* settings) {
   ui->colour = ui->prevColour = -1;
   ui->cursorX = 128;
   ui->cursorY = 112;
+  ui->liftFrames = 2;
 }
 
 void ui_message(Ui* ui, const char* text, int frames) {
@@ -328,7 +329,16 @@ void ui_frame(Ui* ui, Runtime* rt, const UiInput* in, const uint16_t* frame) {
     rt_setInput(rt, k.x, k.y, true, k.left, false, 0);
     return;
   }
+  if(ui->region == R_GAME && ui->liftFrames == 1) {
+    // A new touch one frame after a lift: the game reads the button a frame
+    // late, so it has not seen the lift yet and would join the two strokes
+    // with a line. Keep the stylus up (and the cursor still) one more frame.
+    ui->liftFrames++;
+    rt_setInput(rt, 0, 0, false, false, false, 0);
+    return;
+  }
   if(ui->region == R_GAME) {
+    ui->liftFrames = 0;
     bool right = in->keys & UI_KEY_RIGHT;
     int gx = in->x - UI_GAME_X, gy = in->y - UI_GAME_Y;
     gx = gx < 0 ? 0 : gx > 255 ? 255 : gx;
@@ -343,6 +353,7 @@ void ui_frame(Ui* ui, Runtime* rt, const UiInput* in, const uint16_t* frame) {
     ui->cursorY = gy;
     return;
   }
+  if(ui->liftFrames < 2) ui->liftFrames++;
   rt_setInput(rt, 0, 0, false, false, false, 0);  // stylus up: the game keeps its cursor
 }
 

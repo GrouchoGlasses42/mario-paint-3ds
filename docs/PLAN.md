@@ -93,7 +93,16 @@ over the slow parts:
   (L/R held, or DOTS) it skips stamps that would touch the previous dot, so
   strokes are dotted at any speed. The original leaves gaps only when the
   cursor moves faster than the brush size per frame.
+- Switching style mid-stroke: in dotted mode the game does not update the
+  connected stroke's previous point ($26/$28), so when lines come back while
+  the button is held (or as it is released), $00:AF5A starts the next line
+  at the last dot instead (`strokeResync`). Otherwise the game drew a line
+  from where the dots began.
+- The game reads the mouse button a frame late, so a lift of one frame is not
+  seen and the next touch would be joined to the last stroke: the interface
+  holds back a touch that comes one frame after a lift.
 
+Regression script: `tests/scripts/ui_stroke_switch.txt` (desktop `--ui`).
 Desktop: `--strokes=`.
 
 ## Correctness
