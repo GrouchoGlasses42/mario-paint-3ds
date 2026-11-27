@@ -35,7 +35,7 @@ struct Snes {
   uint64_t cycles;
   uint64_t syncCycle;
   // cpu handling
-  double apuCatchupCycles;
+  int64_t apuCatchupCycles;  // APU cycles owed, 32.32 fixed point (can dip below 0)
   // nmi / irq
   bool hIrqEnabled;
   bool vIrqEnabled;

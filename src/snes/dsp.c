@@ -212,9 +212,21 @@ static int clip16(int val) {
   return (int16_t) (val & 0xffff);
 }
 
+// Every rate period is 2^k * 1, 3 or 5: test the low k bits, then divide by
+// the constant odd factor (the ARM11 has no divide instruction, and a
+// variable modulo here ran for every channel on every sample).
 static bool dsp_checkCounter(Dsp* dsp, int rate) {
   if(rate == 0) return false;
-  return ((dsp->counter + rateOffsets[rate]) % rateValues[rate]) == 0;
+  int v = rateValues[rate];
+  int k = __builtin_ctz(v);
+  unsigned x = dsp->counter + rateOffsets[rate];
+  if(x & ((1u << k) - 1)) return false;
+  x >>= k;
+  switch(v >> k) {
+    case 3: return x % 3 == 0;
+    case 5: return x % 5 == 0;
+    default: return true;
+  }
 }
 
 static void dsp_handleEcho(Dsp* dsp) {
@@ -294,12 +306,16 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
   }
   // get sample
   int sample = 0;
-  if(dsp->channel[ch].useNoise) {
-    sample = clip16(dsp->noiseSample * 2);
+  if(dsp->channel[ch].gain == 0) {
+    sample = 0;  // silent channel: the interpolated sample is multiplied by 0
   } else {
-    sample = dsp_getSample(dsp, ch);
+    if(dsp->channel[ch].useNoise) {
+      sample = clip16(dsp->noiseSample * 2);
+    } else {
+      sample = dsp_getSample(dsp, ch);
+    }
+    sample = ((sample * dsp->channel[ch].gain) >> 11) & ~1;
   }
-  sample = ((sample * dsp->channel[ch].gain) >> 11) & ~1;
   // handle reset and release
   if(dsp->reset || (dsp->channel[ch].brrHeader & 0x03) == 1) {
     dsp->channel[ch].adsrState = 3; // go to release

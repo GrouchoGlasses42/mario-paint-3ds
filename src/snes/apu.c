@@ -18,7 +18,7 @@ static const uint8_t bootRom[0x40] = {
   0xf6, 0xda, 0x00, 0xba, 0xf4, 0xc4, 0xf4, 0xdd, 0x5d, 0xd0, 0xdb, 0x1f, 0x00, 0x00, 0xc0, 0xff
 };
 
-static void apu_cycle(Apu* apu);
+static inline void apu_cycle(Apu* apu);
 
 Apu* apu_init(Snes* snes) {
   Apu* apu = malloc(sizeof(Apu));
@@ -42,6 +42,7 @@ void apu_reset(Apu* apu) {
   apu->dspAdr = 0;
   apu->romReadable = true;
   apu->cycles = 0;
+  apu->timerCycles = 0;
   memset(apu->inPorts, 0, sizeof(apu->inPorts));
   memset(apu->outPorts, 0, sizeof(apu->outPorts));
   for(int i = 0; i < 3; i++) {
@@ -81,28 +82,43 @@ int apu_runCycles(Apu* apu, int wantedCycles) {
   return runCycles;
 }
 
-static void apu_cycle(Apu* apu) {
+// Timers are only observable through $F1, $FA-$FC and $FD-$FF, so they are
+// advanced in bulk when one of those is accessed, with the same result as
+// stepping them every cycle (a timer ticks whenever its 128/16-cycle
+// countdown passes 0, as in the original per-cycle loop).
+static void apu_syncTimers(Apu* apu) {
+  uint32_t elapsed = apu->cycles - apu->timerCycles;
+  apu->timerCycles = apu->cycles;
+  if(elapsed == 0) return;
+  for(int i = 0; i < 3; i++) {
+    Timer* t = &apu->timer[i];
+    uint32_t period = i == 2 ? 16 : 128;
+    uint32_t c0 = t->cycles;
+    if(elapsed <= c0) {
+      t->cycles = c0 - elapsed;
+      continue;
+    }
+    // ticks at steps c0, c0 + period, ...
+    uint32_t ticks = 1 + (elapsed - 1 - c0) / period;
+    uint32_t last = c0 + (ticks - 1) * period;
+    t->cycles = period - 1 - (elapsed - 1 - last);
+    if(t->enabled) {
+      for(uint32_t k = 0; k < ticks; k++) {
+        t->divider++;
+        if(t->divider == t->target) {
+          t->divider = 0;
+          t->counter = (t->counter + 1) & 0xf;
+        }
+      }
+    }
+  }
+}
+
+static inline void apu_cycle(Apu* apu) {
   if((apu->cycles & 0x1f) == 0) {
     // every 32 cycles
     dsp_cycle(apu->dsp);
   }
-
-  // handle timers
-  for(int i = 0; i < 3; i++) {
-    if(apu->timer[i].cycles == 0) {
-      apu->timer[i].cycles = i == 2 ? 16 : 128;
-      if(apu->timer[i].enabled) {
-        apu->timer[i].divider++;
-        if(apu->timer[i].divider == apu->timer[i].target) {
-          apu->timer[i].divider = 0;
-          apu->timer[i].counter++;
-          apu->timer[i].counter &= 0xf;
-        }
-      }
-    }
-    apu->timer[i].cycles--;
-  }
-
   apu->cycles++;
 }
 
@@ -132,6 +148,7 @@ uint8_t apu_read(Apu* apu, uint16_t adr) {
     case 0xfd:
     case 0xfe:
     case 0xff: {
+      apu_syncTimers(apu);
       uint8_t ret = apu->timer[adr - 0xfd].counter;
       apu->timer[adr - 0xfd].counter = 0;
       return ret;
@@ -149,6 +166,7 @@ void apu_write(Apu* apu, uint16_t adr, uint8_t val) {
       break; // test register
     }
     case 0xf1: {
+      apu_syncTimers(apu);
       for(int i = 0; i < 3; i++) {
         if(!apu->timer[i].enabled && (val & (1 << i))) {
           apu->timer[i].divider = 0;
@@ -190,6 +208,7 @@ void apu_write(Apu* apu, uint16_t adr, uint8_t val) {
     case 0xfa:
     case 0xfb:
     case 0xfc: {
+      apu_syncTimers(apu);
       apu->timer[adr - 0xfa].target = val;
       break;
     }

@@ -37,6 +37,7 @@
 #include "gen_rt.h"
 #include "movie.h"
 #include "png.h"
+#include "render.h"
 #include "script.h"
 #include "trace.h"
 #include "ppu.h"
@@ -48,7 +49,7 @@
 
 typedef struct Options {
   const char* rom;
-  bool reference, validate, validateAll, verify, headless, touch, cyclesCheck;
+  bool reference, validate, validateAll, verify, headless, touch, cyclesCheck, renderThread, audioHash;
   const char* disable;
   const char* only;
   const char* genDisable;
@@ -100,6 +101,8 @@ static void parseArgs(int argc, char** argv, Options* o) {
     else if(!strcmp(a, "--validate-all")) o->validate = o->validateAll = true;
     else if(!strcmp(a, "--verify")) o->verify = true;
     else if(!strcmp(a, "--headless")) o->headless = true;
+    else if(!strcmp(a, "--render-thread")) o->renderThread = true;
+    else if(!strcmp(a, "--audio-hash")) o->audioHash = true;
     else if(!strcmp(a, "--touch")) o->touch = true;
     else if(!strcmp(a, "--cycles-check")) o->cyclesCheck = o->reference = true;
     else if((v = OPT("--disable"))) o->disable = v;
@@ -147,11 +150,25 @@ static void frameToRgb(const uint8_t* px, uint8_t* rgb) {
   }
 }
 
+static Render* g_render;  // --render-thread
+static uint64_t audioHashVal = 14695981039346656037ull;  // --audio-hash
+
 static void screenshot(const Options* o, Snes* s, const char* tag, uint32_t frame) {
   static uint8_t px[512 * 480 * 4];
   static uint8_t rgb[SCREEN_W * SCREEN_H * 3];
-  snes_setPixels(s, px);
-  frameToRgb(px, rgb);
+  if(g_render) {
+    // threaded renderer: RGB565 frame
+    render_drain(g_render);
+    const uint16_t* f = render_frame(g_render);
+    for(int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+      rgb[i * 3] = (f[i] >> 11) << 3;
+      rgb[i * 3 + 1] = ((f[i] >> 5) & 0x3f) << 2;
+      rgb[i * 3 + 2] = (f[i] & 0x1f) << 3;
+    }
+  } else {
+    snes_setPixels(s, px);
+    frameToRgb(px, rgb);
+  }
   mkdir(o->out, 0755);
   char path[512];
   snprintf(path, sizeof(path), "%s/%s_%06u.png", o->out, tag, frame);
@@ -244,6 +261,11 @@ int main(int argc, char** argv) {
   if(o.genOnly) { rt_selectGen(main_, "all", false); rt_selectGen(main_, o.genOnly, true); }
   if(o.genDisable) rt_selectGen(main_, o.genDisable, false);
   rt_applySettings(main_);
+  if(o.renderThread) {
+    if(!o.headless) { fprintf(stderr, "--render-thread needs --headless\n"); return 1; }
+    render_noSkip = true;
+    g_render = render_start(main_->snes, 2);
+  }
   // Only the live session uses the battery file; replays start clean so they
   // stay reproducible.
   if(!o.replay && !o.script) {
@@ -253,6 +275,7 @@ int main(int argc, char** argv) {
   extern uint32_t* g_interpProfile;
   extern bool g_dbgWatch;
   if(getenv("MP_WATCH")) g_dbgWatch = true;
+  if(getenv("MP_NODRAW")) ppu_skipRender = true;  // profiling the emulation alone
   extern uint32_t* g_bailProfile;
   if(getenv("MP_BAIL_PROFILE")) g_bailProfile = calloc(32 << 15, sizeof(uint32_t));
   if(getenv("MP_NO_RESUME")) main_->resumeDisabled = true;
@@ -415,6 +438,12 @@ int main(int argc, char** argv) {
       free(a);
       free(b);
     }
+    if(o.audioHash && o.headless) {
+      // hash of the sound output (checks that APU changes keep it bit-exact)
+      static int16_t samples[534 * 2];
+      snes_setSamples(main_->snes, samples, 534);
+      for(int i = 0; i < 534 * 2; i++) audioHashVal = (audioHashVal ^ (uint16_t) samples[i]) * 1099511628211ull;
+    }
     for(int i = 0; i < o.numDumps; i++)
       if(o.dumps[i] == frame) dumpMemory(&o, main_->snes, (uint32_t) frame);
     for(int i = 0; i < o.numShots; i++)
@@ -481,6 +510,8 @@ int main(int argc, char** argv) {
   movie_close(&play);
   script_free(script);
   if(!o.headless) SDL_Quit();
+  if(o.audioHash) printf("audio hash: %016llx\n", (unsigned long long) audioHashVal);
+  render_stop(g_render);
   rt_destroy(main_);
   if(ref) rt_destroy(ref);
   free(rom);

@@ -21,6 +21,8 @@
 #include "rt.h"
 #include "gen_rt.h"
 #include "ppu.h"
+#include "prof.h"
+#include "render.h"
 
 #define DIR_PATH "sdmc:/3ds/mariopaint"
 #define SRAM_PATH DIR_PATH "/mariopaint.srm"
@@ -45,6 +47,8 @@ static void logf_(const char* fmt, ...) {
   va_end(ap);
   fflush(logFile);
 }
+
+static uint64_t ticks(void) { return svcGetSystemTick(); }
 
 static uint8_t* readFile(const char* path, int* size) {
   FILE* f = fopen(path, "rb");
@@ -79,9 +83,24 @@ static void blitFrame(Ppu* ppu) {
     const uint8_t* src = &ppu->pixelBuffer[line * 2048];
     int col = 239 - (y + OFS_Y);
     u16* dst = fb + OFS_X * 240 + col;
+    src += ppu->pixelOutputFormat;  // BGRX: blue at byte 1 (XBGR: byte 0)
     for(int x = 0; x < SCREEN_W; x++) {
-      const uint8_t* p = src + x * 8;  // BGRX, even pixel of the doubled line
+      const uint8_t* p = src + x * 8;  // B, G, R of the even pixel of the doubled line
       dst[x * 240] = ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3);
+    }
+  }
+}
+
+// RGB565 frame from the render thread, rotated in 8x8 blocks (cache friendly).
+static void blit565(const uint16_t* src) {
+  u16* fb = (u16*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+  for(int by = 0; by < SCREEN_H; by += 8) {
+    for(int bx = 0; bx < SCREEN_W; bx += 8) {
+      for(int y = by; y < by + 8; y++) {
+        const uint16_t* s = src + y * SCREEN_W + bx;
+        u16* d = fb + (OFS_X + bx) * 240 + (239 - (y + OFS_Y));
+        for(int x = 0; x < 8; x++) d[x * 240] = s[x];
+      }
     }
   }
 }
@@ -201,10 +220,22 @@ int main(int argc, char** argv) {
 
   audioInit();
   logf_("audio %d\n", audioOk);
+  // Draw on another core: core 2 (New 3DS), else core 1 (system core, needs
+  // a CPU time allowance), else inline on this core.
+  const char* renderWhere = "core 2";
+  Render* render = render_start(rt->snes, 2);
+  if(!render) {
+    APT_SetAppCpuTimeLimit(80);
+    render = render_start(rt->snes, 1);
+    renderWhere = "core 1";
+  }
+  if(!render) renderWhere = "inline";
+  logf_("render %s\n", renderWhere);
   clearBottom();
-  printf("Generated routines: %d\n", g_numGenFuncs);
+  printf("Generated routines: %d\nRendering: %s\n", g_numGenFuncs, renderWhere);
   printf("Stylus: cursor + left button\nL/R + stylus: right button\nSTART+SELECT: save and quit\n\n");
 
+  prof_ticks = ticks;
   u64 lastReport = svcGetSystemTick();
   u64 busyTicks = 0;
   int frames = 0, drawn = 0, cx = 128, cy = 112;
@@ -230,22 +261,30 @@ int main(int argc, char** argv) {
     // control of it (some screens move or reuse the cursor variables).
     rt_setInput(rt, touching ? cx : 0, touching ? cy : 0, touching, touching && !right, right, 0);
 
-    if(frames == 0 && drawn == 0 && busyTicks == 0) logf_("frame\n");
     u64 t0 = svcGetSystemTick();
-    ppu_skipRender = skipNext;
-    rt_runFrame(rt);
-    if(!skipNext) blitFrame(rt->snes->ppu);
+    bool show;
+    if(render) {
+      rt_runFrame(rt);
+      const uint16_t* f = render_latest(render);  // newest finished frame, if any
+      show = f != NULL;
+      if(show) blit565(f);
+    } else {
+      ppu_skipRender = skipNext;
+      rt_runFrame(rt);
+      show = !skipNext;
+      if(show) blitFrame(rt->snes->ppu);
+    }
     audioFrame(rt->snes);
     u64 spent = svcGetSystemTick() - t0;
     busyTicks += spent;
 
-    if(!skipNext) {
+    if(show) {
       drawn++;
       gfxFlushBuffers();
       gfxSwapBuffers();
     }
     bool slow = spent > frameBudget;
-    skipNext = slow && skipRun < 2;
+    skipNext = !render && slow && skipRun < 2;
     skipRun = skipNext ? skipRun + 1 : 0;
     if(!slow) gspWaitForVBlank();  // pace to the display when we have time
 
@@ -255,7 +294,13 @@ int main(int argc, char** argv) {
       double secs = (double) (now - lastReport) / SYSCLOCK_ARM11;
       double ms = (double) busyTicks / frames * 1000.0 / SYSCLOCK_ARM11;
       printf("\x1b[12;0H%5.1f game fps, %5.1f drawn, %5.1f ms/frame   \n", frames / secs, drawn / secs, ms);
-      logf_("%.1f fps, %.1f drawn, %.1f ms\n", frames / secs, drawn / secs, ms);
+      double toMs = 1000.0 / SYSCLOCK_ARM11 / frames;
+      uint32_t rDrawn = 0, rSkipped = 0;
+      if(render) render_stats(render, &rDrawn, &rSkipped);
+      logf_("%.1f fps, %.1f drawn, %.1f ms (ppu %.1f, apu %.1f), render %u/%u skipped\n", frames / secs,
+            drawn / secs, ms, g_prof.ppu * toMs, g_prof.apu * toMs, (unsigned) rSkipped,
+            (unsigned) (rDrawn + rSkipped));
+      g_prof.ppu = g_prof.apu = 0;
       frames = 0;
       drawn = 0;
       busyTicks = 0;
@@ -266,6 +311,7 @@ int main(int argc, char** argv) {
   }
 
   logf_("exit\n");
+  render_stop(render);
   saveSram(rt->snes);
   audioExit();
   rt_destroy(rt);

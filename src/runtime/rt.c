@@ -73,6 +73,26 @@ void rt_idle(int masterCycles) {
 
 void rt_flush(void) {
   Snes* s = g_snes;
+  if(g_cyc <= 0) return;
+  bool hdma = false;
+  for(int i = 0; i < 8; i++) hdma |= s->dma->channel[i].hdmaActive;
+  if(!hdma) {
+    // No HDMA channel: the pending HDMA requests only clear their flags, so
+    // the cycles can be run in large steps (the bulk path steps over line
+    // events). snes_runCycles adds the DRAM refresh when a call reaches hPos
+    // 536, so each step ends at or before the next 536 (lines are at least
+    // 1360 cycles).
+    dma_handleDma(s->dma, g_cyc);
+    while(g_cyc > 0) {
+      int h = s->hPos;
+      int toRefresh = h < 536 ? 536 - h : 1360 - h + 536;
+      int n = g_cyc < toRefresh ? g_cyc : toRefresh;
+      snes_runCycles(s, n);
+      g_cyc -= n;
+    }
+    g_cyc = 0;
+    return;
+  }
   // Chunks of up to 32 master cycles keep HDMA (requested at hPos 1104 and
   // run by dma_handleDma) inside the horizontal blank.
   while(g_cyc > 0) {
@@ -770,6 +790,8 @@ Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
   buildIndexes();
   Runtime* rt = calloc(1, sizeof(Runtime));
   rt->snes = snes_init();
+  // B, G, R, X bytes (= XRGB8888 little endian), what the frontends expect
+  snes_setPixelFormat(rt->snes, pixelFormatXRGB);
   if(!snes_loadRom(rt->snes, rom, romSize)) {
     fprintf(stderr, "rt: could not load ROM\n");
     exit(1);

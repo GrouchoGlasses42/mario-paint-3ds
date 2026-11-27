@@ -6,6 +6,10 @@
 #include <stdbool.h>
 
 #include "snes.h"
+#include "prof.h"
+
+ProfCounters g_prof;
+uint64_t (*prof_ticks)(void);
 #include "cpu.h"
 #include "apu.h"
 #include "spc.h"
@@ -17,6 +21,10 @@
 
 static const double apuCyclesPerMaster = (32040 * 32) / (1364 * 262 * 60.0);
 static const double apuCyclesPerMasterPal = (32040 * 32) / (1364 * 312 * 50.0);
+// APU cycles per 2 master cycles in 32.32 fixed point: integer adds and one
+// multiply per bulk step instead of a double add every 2 cycles
+#define APU_STEP_FIX ((int64_t) (apuCyclesPerMaster * 2.0 * 4294967296.0 + 0.5))
+#define APU_STEP_FIX_PAL ((int64_t) (apuCyclesPerMasterPal * 2.0 * 4294967296.0 + 0.5))
 
 static void snes_runCycle(Snes* snes);
 static void snes_catchupApu(Snes* snes);
@@ -66,7 +74,7 @@ void snes_reset(Snes* snes, bool hard) {
   snes->frames = 0;
   snes->cycles = 0;
   snes->syncCycle = 0;
-  snes->apuCatchupCycles = 0.0;
+  snes->apuCatchupCycles = 0;
   snes->hIrqEnabled = false;
   snes->vIrqEnabled = false;
   snes->nmiEnabled = false;
@@ -101,7 +109,7 @@ void snes_handleState(Snes* snes, StateHandler* sh) {
   );
   sh_handleInts(sh, &snes->ramAdr, &snes->frames, NULL);
   sh_handleLongLongs(sh, &snes->cycles, &snes->syncCycle, NULL);
-  sh_handleDoubles(sh, &snes->apuCatchupCycles, NULL);
+  sh_handleLongLongs(sh, &snes->apuCatchupCycles, NULL);
   sh_handleByteArray(sh, snes->ram, 0x20000);
   // components
   cpu_handleState(snes->cpu, sh);
@@ -142,7 +150,7 @@ void snes_runCycles(Snes* snes, int cycles) {
   // positions handled in snes_runCycle (hPos 0, 16, 512, 1104 and the line
   // end), so advance the counters in bulk. The APU accumulator gets the same
   // sequence of additions, keeping results bit-identical to the slow path.
-  const double apuStep = (snes->palTiming ? apuCyclesPerMasterPal : apuCyclesPerMaster) * 2.0;
+  const int64_t apuStep = snes->palTiming ? APU_STEP_FIX_PAL : APU_STEP_FIX;
   int i = 0;
   while(i < cycles) {
     int h = snes->hPos;
@@ -156,7 +164,7 @@ void snes_runCycles(Snes* snes, int cycles) {
     int left = cycles - i;
     left = (left + 1) & ~1;  // the slow loop runs ceil(cycles / 2) steps
     if(n > left) n = left;
-    for(int k = 0; k < n; k += 2) snes->apuCatchupCycles += apuStep;
+    snes->apuCatchupCycles += apuStep * (n >> 1);
     snes->cycles += n;
     snes->autoJoyTimer = snes->autoJoyTimer > n ? snes->autoJoyTimer - n : 0;
     snes->hPos += n;
@@ -177,7 +185,7 @@ void snes_syncCycles(Snes* snes, bool start, int syncCycles) {
 }
 
 static void snes_runCycle(Snes* snes) {
-  snes->apuCatchupCycles += (snes->palTiming ? apuCyclesPerMasterPal : apuCyclesPerMaster) * 2.0;
+  snes->apuCatchupCycles += snes->palTiming ? APU_STEP_FIX_PAL : APU_STEP_FIX;
   snes->cycles += 2;
   // check for h/v timer irq's
   bool condition = (
@@ -224,7 +232,11 @@ static void snes_runCycle(Snes* snes) {
     if(snes->vPos == 0) snes->dma->hdmaInitRequested = true;
   } else if(snes->hPos == 512) {
     // render the line halfway of the screen for better compatibility
-    if(!snes->inVblank && snes->vPos > 0) ppu_runLine(snes->ppu, snes->vPos);
+    if(!snes->inVblank && snes->vPos > 0) {
+      PROF_BEGIN(t0);
+      ppu_runLine(snes->ppu, snes->vPos);
+      PROF_END(t0, ppu);
+    }
   } else if(snes->hPos == 1104) {
     if(!snes->inVblank) snes->dma->hdmaRunRequested = true;
   }
@@ -262,9 +274,11 @@ void snes_catchup(Snes* snes) {
 }
 
 static void snes_catchupApu(Snes* snes) {
-  int catchupCycles = (int) snes->apuCatchupCycles;
+  int catchupCycles = (int) (snes->apuCatchupCycles >> 32);
+  PROF_BEGIN(t0);
   int ranCycles = apu_runCycles(snes->apu, catchupCycles);
-  snes->apuCatchupCycles -= (double) ranCycles;
+  PROF_END(t0, apu);
+  snes->apuCatchupCycles -= (int64_t) ranCycles << 32;
 }
 
 static void snes_doAutoJoypad(Snes* snes) {

@@ -15,7 +15,7 @@ target_compile_options(snes PRIVATE -O2 -w)
 
 # Runtime + native game code (shared with the 3DS build later).
 file(GLOB GAME_SRC src/game/*.c)
-add_library(mpgame STATIC src/runtime/rt.c src/runtime/movie.c src/runtime/png.c src/runtime/script.c src/runtime/trace.c ${GAME_SRC})
+add_library(mpgame STATIC src/runtime/rt.c src/runtime/render.c src/runtime/movie.c src/runtime/png.c src/runtime/script.c src/runtime/trace.c ${GAME_SRC})
 target_include_directories(mpgame PUBLIC src/runtime src/game)
 target_link_libraries(mpgame PUBLIC snes)
 target_compile_options(mpgame PRIVATE -Wall -Wextra -Wno-unused-parameter)

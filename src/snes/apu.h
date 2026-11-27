@@ -28,6 +28,7 @@ struct Apu {
   bool romReadable;
   uint8_t dspAdr;
   uint32_t cycles;
+  uint32_t timerCycles;  // timers are advanced lazily up to this cycle (apu_syncTimers)
   uint8_t inPorts[6]; // includes 2 bytes of ram
   uint8_t outPorts[4];
   Timer timer[3];

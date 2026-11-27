@@ -128,6 +128,32 @@ struct Ppu {
   // times 2 for even and odd frame
   uint8_t pixelBuffer[512 * 4 * 239 * 2];
   uint8_t pixelOutputFormat;
+  // --- port additions ---
+  // RGB565 output (256x224, row-major): when set, the scanline renderer
+  // writes here instead of pixelBuffer.
+  uint16_t* out565;
+  // palette cache for the scanline renderer (output format, brightness applied)
+  bool palDirty;
+  uint32_t palOut[256];
+  // render log: when logFn is set, this PPU does not draw. Every access that
+  // changes rendering state, and every line/frame event, is passed to logFn so
+  // another PPU can replay it (see src/runtime/render.c).
+  void (*logFn)(void* ctx, uint32_t entry);
+  void* logCtx;
+  int linesDone;   // lines passed this frame (log mode)
+  int flagsLine;   // lines whose sprite range/time flags are evaluated (log mode)
+};
+
+// render log entries: type << 24 | payload
+enum {
+  PPU_LOG_WRITE = 1,      // adr << 8 | val
+  PPU_LOG_READ = 2,       // adr << 8
+  PPU_LOG_LINE = 3,       // line
+  PPU_LOG_FRAMESTART = 4,
+  PPU_LOG_VBLANK = 5,
+  PPU_LOG_OVERSCAN = 6,
+  PPU_LOG_MOSAICLINE = 7, // vPos at a $2106 write
+  PPU_LOG_RESET = 8,
 };
 
 enum { ppu_pixelOutputFormatXBGR = 0, ppu_pixelOutputFormatBGRX = 1 };
@@ -140,6 +166,8 @@ bool ppu_checkOverscan(Ppu* ppu);
 void ppu_handleVblank(Ppu* ppu);
 void ppu_handleFrameStart(Ppu* ppu);
 void ppu_runLine(Ppu* ppu, int line);
+// Apply one render-log entry to this PPU (the replaying side).
+void ppu_replay(Ppu* ppu, uint32_t entry, bool render);
 // Renderer selection: 0 = per-pixel, 1 = scanline (default), 2 = both, compared.
 extern int ppu_fastMode;
 extern bool ppu_skipRender;  // frame skipping: lines are not drawn

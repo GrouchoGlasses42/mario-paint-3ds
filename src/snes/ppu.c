@@ -71,10 +71,17 @@ static int ppu_getPixelForMode7(Ppu* ppu, int x, int layer, bool priority);
 static bool ppu_getWindowState(Ppu* ppu, int layer, int x);
 static void ppu_evaluateSprites(Ppu* ppu, int line);
 static uint16_t ppu_getVramRemap(Ppu* ppu);
+static void ppu_initPlaneLut(void);
 
 Ppu* ppu_init(Snes* snes) {
   Ppu* ppu = malloc(sizeof(Ppu));
   ppu->snes = snes;
+  ppu->out565 = NULL;
+  ppu->logFn = NULL;
+  ppu->logCtx = NULL;
+  ppu->palDirty = true;
+  ppu->linesDone = ppu->flagsLine = 0;
+  ppu_initPlaneLut();
   ppu_setPixelOutputFormat(ppu, ppu_pixelOutputFormatBGRX);
   return ppu;
 }
@@ -179,6 +186,9 @@ void ppu_reset(Ppu* ppu) {
   ppu->ppu1openBus = 0;
   ppu->ppu2openBus = 0;
   memset(ppu->pixelBuffer, 0, sizeof(ppu->pixelBuffer));
+  ppu->palDirty = true;
+  ppu->linesDone = ppu->flagsLine = 0;
+  if(ppu->logFn) ppu->logFn(ppu->logCtx, PPU_LOG_RESET << 24);
 }
 
 void ppu_handleState(Ppu* ppu, StateHandler* sh) {
@@ -240,6 +250,7 @@ void ppu_handleState(Ppu* ppu, StateHandler* sh) {
 bool ppu_checkOverscan(Ppu* ppu) {
   // called at (0,225)
   ppu->frameOverscan = ppu->overscan; // set if we have a overscan-frame
+  if(ppu->logFn) ppu->logFn(ppu->logCtx, PPU_LOG_OVERSCAN << 24);
   return ppu->frameOverscan;
 }
 
@@ -251,6 +262,7 @@ void ppu_handleVblank(Ppu* ppu) {
     ppu->oamSecondWrite = false;
   }
   ppu->frameInterlace = ppu->interlace; // set if we have a interlaced frame
+  if(ppu->logFn) ppu->logFn(ppu->logCtx, PPU_LOG_VBLANK << 24);
 }
 
 void ppu_handleFrameStart(Ppu* ppu) {
@@ -259,6 +271,8 @@ void ppu_handleFrameStart(Ppu* ppu) {
   ppu->rangeOver = false;
   ppu->timeOver = false;
   ppu->evenFrame = !ppu->evenFrame;
+  ppu->linesDone = ppu->flagsLine = 0;
+  if(ppu->logFn) ppu->logFn(ppu->logCtx, PPU_LOG_FRAMESTART << 24);
 }
 
 int ppu_fastMode = 1; // 0 = per-pixel reference renderer, 1 = scanline renderer, 2 = both, compared
@@ -266,8 +280,17 @@ bool ppu_skipRender;  // frame skipping: do not draw lines (sprite evaluation st
 uint64_t ppu_checkedLines, ppu_mismatchedLines;
 static bool ppu_runLineFast(Ppu* ppu, int line);
 
+static void ppu_lineTo565(Ppu* ppu, int line);
+static void ppu_spriteFlags(Ppu* ppu, int line);
+
 void ppu_runLine(Ppu* ppu, int line) {
   // called for lines 1-224/239
+  if(ppu->logFn) {
+    // another PPU draws this line; sprite flags are evaluated when read
+    ppu->linesDone = line;
+    ppu->logFn(ppu->logCtx, (PPU_LOG_LINE << 24) | line);
+    return;
+  }
   // evaluate sprites
   memset(ppu->objPixelBuffer, 0, sizeof(ppu->objPixelBuffer));
   if(!ppu->forcedBlank) ppu_evaluateSprites(ppu, line - 1);
@@ -297,16 +320,84 @@ void ppu_runLine(Ppu* ppu, int line) {
   for(int x = 0; x < 256; x++) {
     ppu_handlePixel(ppu, x, line);
   }
+  if(ppu->out565) ppu_lineTo565(ppu, line);
+}
+
+// RGB565 copy of a line drawn by the per-pixel renderer.
+static void ppu_lineTo565(Ppu* ppu, int line) {
+  if(line > 224) return;
+  int row = (line - 1) + (ppu->evenFrame ? 0 : 239);
+  const uint8_t* src = &ppu->pixelBuffer[row * 2048] + ppu->pixelOutputFormat;
+  uint16_t* dst = ppu->out565 + (line - 1) * 256;
+  for(int x = 0; x < 256; x++) {
+    const uint8_t* p = src + x * 8;
+    dst[x] = ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3);
+  }
+}
+
+void ppu_replay(Ppu* ppu, uint32_t e, bool render) {
+  switch(e >> 24) {
+    case PPU_LOG_WRITE: ppu_write(ppu, (e >> 8) & 0xff, e & 0xff); break;
+    case PPU_LOG_READ: ppu_read(ppu, (e >> 8) & 0xff); break;
+    case PPU_LOG_LINE: if(render) ppu_runLine(ppu, e & 0xffff); break;
+    case PPU_LOG_FRAMESTART: ppu_handleFrameStart(ppu); break;
+    case PPU_LOG_VBLANK: ppu_handleVblank(ppu); break;
+    case PPU_LOG_OVERSCAN: ppu_checkOverscan(ppu); break;
+    case PPU_LOG_MOSAICLINE: ppu->mosaicStartLine = e & 0xff; break;
+    case PPU_LOG_RESET: ppu_reset(ppu); break;
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Scanline renderer for modes 0 and 1 (no hires, no offset-per-tile, no
-// mode 7). Produces exactly the same pixels as ppu_handlePixel, but decodes
-// each BG tile row once per line instead of once per pixel. Returns false for
-// configurations it does not handle (the caller then uses the per-pixel path).
+// mode 7). Produces exactly the same pixels as ppu_handlePixel (checked with
+// ppu_fastMode = 2), but works a line at a time:
+// - BG tile rows are decoded with a table (8 pixels at once, as nibbles) into
+//   one buffer per priority, so composing needs no priority compare;
+// - empty stretches are skipped 4 pixels at a time;
+// - without color math or clipping, the output is a palette lookup (the
+//   palette is converted to the output format only when CGRAM or brightness
+//   change).
+// Returns false for configurations it does not handle (the caller then uses
+// the per-pixel path).
 
-static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAdd, uint8_t* pix, uint8_t* pri, bool* has) {
+// planeLut[flip][byte]: the 8 bits of a bitplane byte spread to 8 nibbles,
+// nibble i = pixel i from the left (flip: horizontally flipped tile).
+static uint32_t planeLut[2][256];
+
+static void ppu_initPlaneLut(void) {
+  if(planeLut[0][1]) return;
+  for(int b = 0; b < 256; b++) {
+    uint32_t n0 = 0, n1 = 0;
+    for(int i = 0; i < 8; i++) {
+      n0 |= (uint32_t) ((b >> (7 - i)) & 1) << (4 * i);
+      n1 |= (uint32_t) ((b >> i) & 1) << (4 * i);
+    }
+    planeLut[0][b] = n0;
+    planeLut[1][b] = n1;
+  }
+}
+
+// one 8-pixel tile row: plane words (low byte = even plane) -> 8 nibbles
+static inline uint32_t ppu_tileRow(const uint32_t* lut, uint16_t p1, uint16_t p2, int bitDepth) {
+  uint32_t n = lut[p1 & 0xff] | (lut[p1 >> 8] << 1);
+  if(bitDepth > 2) n |= (lut[p2 & 0xff] << 2) | (lut[p2 >> 8] << 3);
+  return n;
+}
+
+#define LB 8  // margin: whole tiles are written past both screen edges
+
+typedef struct FastLine {
+  uint8_t pix[4][2][LB + 256 + LB] __attribute__((aligned(4)));  // [layer][priority], 0 = transparent
+  bool has[4][2];  // layer has opaque pixels at priority 0 / 1 on this line
+  bool win[6][256];
+  bool winOn[6];
+  bool objHas[4];  // sprites: priorities 0-3
+} FastLine;
+
+static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAdd, FastLine* fl) {
   BgLayer* bg = &ppu->bgLayer[layer];
+  uint8_t* out[2] = { fl->pix[layer][0], fl->pix[layer][1] };
   int ly = y;
   bool mosaic = bg->mosaicEnabled && ppu->mosaicSize > 1;
   if(mosaic) ly -= (ly - ppu->mosaicStartLine) % ppu->mosaicSize;
@@ -317,16 +408,17 @@ static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAd
   uint16_t rowBase = bg->tilemapAdr + (((ly >> tileBits) & 0x1f) << 5);
   if((ly & highBit) && bg->tilemapHigher) rowBase += bg->tilemapWider ? 0x800 : 0x400;
   int paletteSize = bitDepth == 4 ? 16 : 4;
-  uint8_t tmp[256 + 8];
-  uint8_t tmpPri[256 + 8];
-  int x = 0;
-  while(x < 256) {
-    int lx = (x + bg->hScroll) & 0x3ff;
+  uint32_t any[2] = { 0, 0 };
+  int hs = bg->hScroll;
+  // tiles start at screen x = -(hScroll & 7); each 8-pixel chunk is one tile row
+  for(int x = -(hs & 7); x < 256; x += 8) {
+    int lx = (x + hs) & 0x3ff;
     uint16_t adr = rowBase + ((lx >> tileBits) & 0x1f);
     if((lx & highBit) && bg->tilemapWider) adr += 0x400;
     uint16_t tile = ppu->vram[adr & 0x7fff];
-    bool prio = tile & 0x2000;
-    int paletteNum = ((tile & 0x1c00) >> 10) + palAdd;
+    int prio = (tile >> 13) & 1;
+    uint8_t* d = out[prio] + LB + x;
+    memset(out[prio ^ 1] + LB + x, 0, 8);
     int row = (tile & 0x8000) ? 7 - (ly & 7) : (ly & 7);
     int tileNum = tile & 0x3ff;
     if(big) {
@@ -336,43 +428,35 @@ static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAd
     uint16_t base = bg->tileAdr + ((tileNum & 0x3ff) * 4 * bitDepth) + row;
     uint16_t p1 = ppu->vram[base & 0x7fff];
     uint16_t p2 = bitDepth > 2 ? ppu->vram[(base + 8) & 0x7fff] : 0;
-    int start = lx & 7;
-    for(int px = start; px < 8 && x < 256; px++, x++) {
-      int col = (tile & 0x4000) ? px : 7 - px;
-      int v = ((p1 >> col) & 1) | (((p1 >> (8 + col)) & 1) << 1);
-      if(bitDepth > 2) v |= (((p2 >> col) & 1) << 2) | (((p2 >> (8 + col)) & 1) << 3);
-      tmp[x] = v == 0 ? 0 : paletteSize * paletteNum + v;
-      tmpPri[x] = prio;
+    uint32_t n = ppu_tileRow(planeLut[(tile >> 14) & 1], p1, p2, bitDepth);
+    if(!n) {
+      memset(d, 0, 8);
+      continue;
+    }
+    any[prio] |= n;
+    uint8_t pal = paletteSize * (((tile & 0x1c00) >> 10) + palAdd);
+    for(int i = 0; i < 8; i++) {
+      int v = (n >> (4 * i)) & 15;
+      d[i] = v ? pal + v : 0;
     }
   }
   if(mosaic) {
-    for(int i = 0; i < 256; i++) {
-      int s = i - i % ppu->mosaicSize;
-      pix[i] = tmp[s];
-      pri[i] = tmpPri[s];
+    // in place: each block takes the value of its first pixel
+    for(int p = 0; p < 2; p++) {
+      uint8_t* o = out[p] + LB;
+      for(int i = 0; i < 256; i++) o[i] = o[i - i % ppu->mosaicSize];
     }
-  } else {
-    memcpy(pix, tmp, 256);
-    memcpy(pri, tmpPri, 256);
   }
-  has[0] = has[1] = false;
-  for(int i = 0; i < 256; i++) if(pix[i]) has[pri[i]] = true;
+  fl->has[layer][0] = any[0] != 0;
+  fl->has[layer][1] = any[1] != 0;
 }
-
-typedef struct FastLine {
-  uint8_t pix[4][256];
-  uint8_t pri[4][256];
-  bool win[6][256];
-  bool has[6][2];  // layer has opaque pixels at priority 0 / 1 on this line
-  const bool* objHas;  // sprites: priorities 0-3
-} FastLine;
 
 // Compose one screen (main or sub) for the whole line: walk the layer order
 // from lowest to highest priority, so each pixel ends up with the first hit in
 // the order ppu_getPixel checks them.
 static void ppu_composeLine(Ppu* ppu, FastLine* fl, int actMode, bool sub, uint8_t* outPix, uint8_t* outLayer) {
   memset(outPix, 0, 256);
-  memset(outLayer, 5, 256);
+  if(outLayer) memset(outLayer, 5, 256);
   for(int i = layerCountPerMode[actMode] - 1; i >= 0; i--) {
     int l = layersPerMode[actMode][i];
     int prio = prioritysPerMode[actMode][i];
@@ -380,73 +464,127 @@ static void ppu_composeLine(Ppu* ppu, FastLine* fl, int actMode, bool sub, uint8
     if(!enabled) continue;
     if(l < 4 ? !fl->has[l][prio & 1] : !fl->objHas[prio & 3]) continue;  // nothing to draw
     bool windowed = sub ? ppu->layer[l].subScreenWindowed : ppu->layer[l].mainScreenWindowed;
-    const bool* win = windowed ? fl->win[l] : NULL;
-    const uint8_t* pix = l < 4 ? fl->pix[l] : ppu->objPixelBuffer;
-    const uint8_t* pri = l < 4 ? fl->pri[l] : ppu->objPriorityBuffer;
-    for(int x = 0; x < 256; x++) {
-      if(pix[x] && pri[x] == prio && !(win && win[x])) {
-        outPix[x] = pix[x];
-        outLayer[x] = l;
+    const bool* win = windowed && fl->winOn[l] ? fl->win[l] : NULL;
+    if(l < 4) {
+      const uint8_t* pix = fl->pix[l][prio & 1] + LB;
+      for(int x = 0; x < 256; x += 4) {
+        uint32_t w;
+        memcpy(&w, pix + x, 4);
+        if(!w) continue;
+        for(int k = x; k < x + 4; k++) {
+          if(pix[k] && !(win && win[k])) {
+            outPix[k] = pix[k];
+            if(outLayer) outLayer[k] = l;
+          }
+        }
+      }
+    } else {
+      const uint8_t* pix = ppu->objPixelBuffer;
+      const uint8_t* pri = ppu->objPriorityBuffer;
+      for(int x = 0; x < 256; x += 4) {
+        uint32_t w;
+        memcpy(&w, pix + x, 4);
+        if(!w) continue;
+        for(int k = x; k < x + 4; k++) {
+          if(pix[k] && pri[k] == prio && !(win && win[k])) {
+            outPix[k] = pix[k];
+            if(outLayer) outLayer[k] = l;
+          }
+        }
       }
     }
   }
 }
 
+// 5-bit channels -> output pixel (565, or B,G,R bytes at the format offset)
+static inline uint32_t ppu_outColor(Ppu* ppu, const uint8_t* lut, int r, int g, int b) {
+  if(ppu->out565) return ((lut[r] >> 3) << 11) | ((lut[g] >> 2) << 5) | (lut[b] >> 3);
+  int f = ppu->pixelOutputFormat * 8;
+  return ((uint32_t) lut[b] << f) | ((uint32_t) lut[g] << (f + 8)) | ((uint32_t) lut[r] << (f + 16));
+}
+
+static void ppu_updatePalette(Ppu* ppu, const uint8_t* lut) {
+  for(int i = 0; i < 256; i++) {
+    uint16_t c = ppu->cgram[i];
+    ppu->palOut[i] = ppu_outColor(ppu, lut, c & 0x1f, (c >> 5) & 0x1f, (c >> 10) & 0x1f);
+  }
+  ppu->palDirty = false;
+}
+
+static inline void ppu_putOut(Ppu* ppu, void* line, int x, uint32_t c) {
+  if(ppu->out565) {
+    ((uint16_t*) line)[x] = c;
+  } else {
+    uint8_t* p = (uint8_t*) line + x * 8;  // doubled pixel
+    memcpy(p, &c, 4);
+    memcpy(p + 4, &c, 4);
+  }
+}
+
 static bool ppu_runLineFast(Ppu* ppu, int y) {
   if(ppu->mode > 1 || ppu->pseudoHires) return false;
-  int row = (y - 1) + (ppu->evenFrame ? 0 : 239);
-  uint8_t* out = &ppu->pixelBuffer[row * 2048];
+  void* out;
+  if(ppu->out565) {
+    if(y > 224) return true;
+    out = ppu->out565 + (y - 1) * 256;
+  } else {
+    out = &ppu->pixelBuffer[((y - 1) + (ppu->evenFrame ? 0 : 239)) * 2048];
+  }
   // brightness lookup: 5-bit channel -> output byte
   uint8_t lut[32];
   for(int i = 0; i < 32; i++) lut[i] = ((i << 3) | (i >> 2)) * ppu->brightness / 15;
-  int f = ppu->pixelOutputFormat;
   if(ppu->forcedBlank) {
-    for(int x = 0; x < 256; x++) {
-      uint8_t* p = out + x * 8;
-      p[0 + f] = p[1 + f] = p[2 + f] = p[4 + f] = p[5 + f] = p[6 + f] = lut[0];
-    }
+    uint32_t black = ppu_outColor(ppu, lut, 0, 0, 0);
+    for(int x = 0; x < 256; x++) ppu_putOut(ppu, out, x, black);
     return true;
   }
+  if(ppu->palDirty) ppu_updatePalette(ppu, lut);
   static FastLine fl;
   int actMode = ppu->mode == 1 && ppu->bg3priority ? 8 : ppu->mode;
   int layers = ppu->mode == 0 ? 4 : 3;
-  for(int l = 0; l < layers; l++) {
-    if(!ppu->layer[l].mainScreenEnabled && !ppu->layer[l].subScreenEnabled) {
-      memset(fl.pix[l], 0, 256);
+  for(int l = 0; l < 4; l++) {
+    if(l >= layers || (!ppu->layer[l].mainScreenEnabled && !ppu->layer[l].subScreenEnabled)) {
       fl.has[l][0] = fl.has[l][1] = false;
       continue;
     }
     int depth = ppu->mode == 0 ? 2 : (l == 2 ? 2 : 4);
-    ppu_renderBgLine(ppu, l, y, depth, ppu->mode == 0 ? 8 * l : 0, fl.pix[l], fl.pri[l], fl.has[l]);
+    ppu_renderBgLine(ppu, l, y, depth, ppu->mode == 0 ? 8 * l : 0, &fl);
   }
-  if(layers == 3) { memset(fl.pix[3], 0, 256); fl.has[3][0] = fl.has[3][1] = false; }
-  // sprites: priorities 0-3
-  bool objHas[4] = { false, false, false, false };
-  for(int x = 0; x < 256; x++) if(ppu->objPixelBuffer[x]) objHas[ppu->objPriorityBuffer[x] & 3] = true;
-  fl.objHas = objHas;
+  for(int p = 0; p < 4; p++) fl.objHas[p] = false;
+  for(int x = 0; x < 256; x++) if(ppu->objPixelBuffer[x]) fl.objHas[ppu->objPriorityBuffer[x] & 3] = true;
   for(int l = 0; l < 6; l++) {
-    if(!ppu->windowLayer[l].window1enabled && !ppu->windowLayer[l].window2enabled) {
-      memset(fl.win[l], 0, 256);
-    } else {
-      for(int x = 0; x < 256; x++) fl.win[l][x] = ppu_getWindowState(ppu, l, x);
-    }
+    fl.winOn[l] = ppu->windowLayer[l].window1enabled || ppu->windowLayer[l].window2enabled;
+    if(fl.winOn[l]) for(int x = 0; x < 256; x++) fl.win[l][x] = ppu_getWindowState(ppu, l, x);
   }
+  bool mathAny = false;
+  for(int i = 0; i < 6; i++) mathAny |= ppu->mathEnabled[i];
+  if(ppu->preventMathMode == 3) mathAny = false;
   static uint8_t mainPix[256], mainLayerBuf[256], subPix[256], subLayerBuf[256];
-  ppu_composeLine(ppu, &fl, actMode, false, mainPix, mainLayerBuf);
-  bool needSub = ppu->addSubscreen;
+  ppu_composeLine(ppu, &fl, actMode, false, mainPix, mathAny ? mainLayerBuf : NULL);
+  if(!mathAny && ppu->clipMode == 0) {
+    // plain palette lookup
+    if(ppu->out565) {
+      uint16_t* o = out;
+      for(int x = 0; x < 256; x++) o[x] = ppu->palOut[mainPix[x]];
+    } else {
+      for(int x = 0; x < 256; x++) ppu_putOut(ppu, out, x, ppu->palOut[mainPix[x]]);
+    }
+    return true;
+  }
+  bool needSub = ppu->addSubscreen && mathAny;
   if(needSub) ppu_composeLine(ppu, &fl, actMode, true, subPix, subLayerBuf);
   for(int x = 0; x < 256; x++) {
     int r2 = 0, g2 = 0, b2 = 0;
     uint16_t color = ppu->cgram[mainPix[x]];
     int r = color & 0x1f, g = (color >> 5) & 0x1f, b = (color >> 10) & 0x1f;
-    int mainLayer = mainLayerBuf[x];
+    int mainLayer = mathAny ? mainLayerBuf[x] : 5;
     if(mainLayer == 4 && mainPix[x] < 0xc0) mainLayer = 6;
-    bool colorWindowState = fl.win[5][x];
+    bool colorWindowState = fl.winOn[5] && fl.win[5][x];
     if(ppu->clipMode == 3 || (ppu->clipMode == 2 && colorWindowState) || (ppu->clipMode == 1 && !colorWindowState)) {
       r = g = b = 0;
     }
     int secondLayer = 5;
-    bool mathEnabled = mainLayer < 6 && ppu->mathEnabled[mainLayer] && !(
+    bool mathEnabled = mathAny && mainLayer < 6 && ppu->mathEnabled[mainLayer] && !(
       ppu->preventMathMode == 3 ||
       (ppu->preventMathMode == 2 && colorWindowState) ||
       (ppu->preventMathMode == 1 && !colorWindowState)
@@ -478,16 +616,60 @@ static bool ppu_runLineFast(Ppu* ppu, int y) {
       if(g < 0) g = 0;
       if(b < 0) b = 0;
     }
-    uint8_t* p = out + x * 8;
-    p[0 + f] = p[4 + f] = lut[b];
-    p[1 + f] = p[5 + f] = lut[g];
-    p[2 + f] = p[6 + f] = lut[r];
+    ppu_putOut(ppu, out, x, ppu_outColor(ppu, lut, r, g, b));
   }
   return true;
 }
 
+// Sprite range/time-over flags for one line, without drawing (log mode, where
+// lines are drawn by another PPU). Same logic as ppu_evaluateSprites.
+static void ppu_spriteFlags(Ppu* ppu, int line) {
+  if(ppu->forcedBlank || (ppu->rangeOver && ppu->timeOver)) return;
+  uint8_t index = ppu->objPriority ? (ppu->oamAdr & 0xfe) : 0;
+  int spritesFound = 0;
+  uint8_t foundSprites[32];
+  for(int i = 0; i < 128; i++) {
+    uint8_t y = ppu->oam[index] >> 8;
+    uint8_t row = line - y;
+    int spriteSize = spriteSizes[ppu->objSize][(ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1];
+    int spriteHeight = ppu->objInterlace ? spriteSize / 2 : spriteSize;
+    if(row < spriteHeight) {
+      int x = ppu->oam[index] & 0xff;
+      x |= ((ppu->highOam[index >> 3] >> (index & 7)) & 1) << 8;
+      if(x > 255) x -= 512;
+      if(x > -spriteSize) {
+        spritesFound++;
+        if(spritesFound > 32) {
+          ppu->rangeOver = true;
+          spritesFound = 32;
+          break;
+        }
+        foundSprites[spritesFound - 1] = index;
+      }
+    }
+    index += 2;
+  }
+  int tilesFound = 0;
+  for(int i = spritesFound; i > 0; i--) {
+    index = foundSprites[i - 1];
+    int spriteSize = spriteSizes[ppu->objSize][(ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1];
+    int x = ppu->oam[index] & 0xff;
+    x |= ((ppu->highOam[index >> 3] >> (index & 7)) & 1) << 8;
+    if(x > 255) x -= 512;
+    for(int col = 0; col < spriteSize; col += 8) {
+      if(col + x > -8 && col + x < 256) {
+        if(++tilesFound > 34) {
+          ppu->timeOver = true;
+          return;
+        }
+      }
+    }
+  }
+}
+
 void ppu_setPixelOutputFormat(Ppu* ppu, int pixelOutputFormat) {
   ppu->pixelOutputFormat = pixelOutputFormat;
+  ppu->palDirty = true;
 }
 
 static void ppu_handlePixel(Ppu* ppu, int x, int y) {
@@ -861,13 +1043,11 @@ static void ppu_evaluateSprites(Ppu* ppu, int line) {
           uint16_t objAdr = (ppu->oam[index + 1] & 0x100) ? ppu->objTileAdr2 : ppu->objTileAdr1;
           uint16_t plane1 = ppu->vram[(objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff];
           uint16_t plane2 = ppu->vram[(objAdr + usedTile * 16 + 8 + (row & 0x7)) & 0x7fff];
-          // go over each pixel
+          // go over each pixel (decoded 8 at a time, as nibbles)
+          uint32_t nib = ppu_tileRow(planeLut[hFlipped], plane1, plane2, 4);
+          if(!nib) continue;
           for(int px = 0; px < 8; px++) {
-            int shift = hFlipped ? px : 7 - px;
-            int pixel = (plane1 >> shift) & 1;
-            pixel |= ((plane1 >> (8 + shift)) & 1) << 1;
-            pixel |= ((plane2 >> shift) & 1) << 2;
-            pixel |= ((plane2 >> (8 + shift)) & 1) << 3;
+            int pixel = (nib >> (4 * px)) & 15;
             // draw it in the buffer if there is a pixel here
             int screenCol = col + x + px;
             if(pixel > 0 && screenCol >= 0 && screenCol < 256) {
@@ -935,6 +1115,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       }
       ppu->oamSecondWrite = !ppu->oamSecondWrite;
       ppu->ppu1openBus = ret;
+      if(ppu->logFn) ppu->logFn(ppu->logCtx, (PPU_LOG_READ << 24) | (adr << 8));
       return ret;
     }
     case 0x39: {
@@ -944,6 +1125,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
         ppu->vramPointer += ppu->vramIncrement;
       }
       ppu->ppu1openBus = val & 0xff;
+      if(ppu->logFn) ppu->logFn(ppu->logCtx, (PPU_LOG_READ << 24) | (adr << 8));
       return val & 0xff;
     }
     case 0x3a: {
@@ -953,6 +1135,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
         ppu->vramPointer += ppu->vramIncrement;
       }
       ppu->ppu1openBus = val >> 8;
+      if(ppu->logFn) ppu->logFn(ppu->logCtx, (PPU_LOG_READ << 24) | (adr << 8));
       return val >> 8;
     }
     case 0x3b: {
@@ -964,6 +1147,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
       ppu->ppu2openBus = ret;
+      if(ppu->logFn) ppu->logFn(ppu->logCtx, (PPU_LOG_READ << 24) | (adr << 8));
       return ret;
     }
     case 0x3c: {
@@ -989,6 +1173,10 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       return val;
     }
     case 0x3e: {
+      if(ppu->logFn) {
+        // log mode: evaluate the sprite flags of the lines passed so far
+        while(ppu->flagsLine < ppu->linesDone) ppu_spriteFlags(ppu, ppu->flagsLine++);
+      }
       uint8_t val = 0x1; // ppu1 version (4 bit)
       val |= ppu->ppu1openBus & 0x10;
       val |= ppu->rangeOver << 6;
@@ -1014,9 +1202,20 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
   }
 }
 
+static void ppu_writeReg(Ppu* ppu, uint8_t adr, uint8_t val);
+
 void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
+  ppu_writeReg(ppu, adr, val);
+  if(ppu->logFn && adr <= 0x33) {
+    ppu->logFn(ppu->logCtx, (PPU_LOG_WRITE << 24) | (adr << 8) | val);
+    if(adr == 0x06) ppu->logFn(ppu->logCtx, (PPU_LOG_MOSAICLINE << 24) | ppu->mosaicStartLine);
+  }
+}
+
+static void ppu_writeReg(Ppu* ppu, uint8_t adr, uint8_t val) {
   switch(adr) {
     case 0x00: {
+      if((val & 0xf) != ppu->brightness) ppu->palDirty = true;
       // TODO: oam address reset when written on first line of vblank, (and when forced blank is disabled?)
       ppu->brightness = val & 0xf;
       ppu->forcedBlank = val & 0x80;
@@ -1190,6 +1389,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
         ppu->cgramBuffer = val;
       } else {
         ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
+        ppu->palDirty = true;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
       break;

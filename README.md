@@ -44,6 +44,8 @@ Esc releases the mouse, and Esc again quits. F12 saves a screenshot to `scratch/
 | `mp --verify rom` | a ROM-only instance runs alongside and frames are compared. Native timing is approximate, so this mostly shows ±1 frame skews around loading |
 | `mp --ppu=2 rom` | renders every line with both the fast and the reference PPU renderer and compares them |
 | `mp --cycles-check rom` | compares bulk cycle stepping against per-cycle stepping (bit-exact) |
+| `mp --headless --render-thread rom` | draws on a render thread replaying the PPU log, as on the 3DS (screenshots compare equal with `tools/pngdiff.py`) |
+| `mp --headless --audio-hash rom` | prints a hash of the sound output, to check that APU/DSP changes are bit-exact |
 | `mp --reference rom` | ROM only, no native code |
 | `--gen-disable=ADDR,..` / `--gen-only=..` / `--disable=..` / `--only=..` | choose which generated routines or hand ports run natively |
 | `MP_WATCH=1 mp ...` | report if execution ever leaves ROM, with the recent native dispatches |

@@ -35,7 +35,13 @@ native code and the interpreter can be mixed at any instruction boundary:
 SPC700/S-DSP, so the original music plays exactly.
 
 **Graphics.** LakeSnes PPU, with a scanline renderer for modes 0/1 (what the
-game uses) that is checked pixel-exact against the per-pixel renderer.
+game uses) that is checked pixel-exact against the per-pixel renderer. On the
+3DS, drawing runs on another core (`src/runtime/render.c`): the emulated PPU
+logs every access that changes rendering state plus line/frame events, and a
+render thread on core 2 replays the log on its own PPU copy, producing RGB565
+frames. Desktop `--render-thread` screenshots are identical to inline ones
+(`tools/pngdiff.py`). The game reads the sprite overflow flags ($213E), so the
+emulation side evaluates those lazily when read.
 
 **Input (touch).** At each frame boundary the stylus position is written to the
 game's cursor variables ($04DC/$04DE) and touch maps to the left button. The
@@ -66,7 +72,11 @@ bulk cycle stepping is bit-exact.
 2. ~~Code generator, hybrid runtime, tracer, scripted input~~
 3. ~~3DS frontend: bottom-screen video, touch, NDSP audio, SD save~~
 4. ~~Performance: scanline PPU, bulk cycle stepping~~ (desktop: about 1,700 fps on the canvas tour)
-5. **Next: on-device testing** (frame time on New 3DS, audio, touch feel).
+5. On-device testing: boots on New 3DS (CIA and 3dsx). First result: 22 ms
+   per frame, distorted sound, yellow tint (wrong byte order, fixed). Then:
+   render thread on core 2, faster scanline renderer, lazy APU timers, DSP
+   without divisions, fixed-point APU catch-up, large cycle flushes when HDMA
+   is off. Azahar: 44 -> 18 ms per frame. **Next: re-test on hardware.**
 6. ~~Coverage: scripts for every mode~~, static jump tables, resume entries,
    PHP/PLP tracking. Remaining: hand ports for key routines (input, cursor,
    brush) replacing generated ones over time, for readability and touch-specific
