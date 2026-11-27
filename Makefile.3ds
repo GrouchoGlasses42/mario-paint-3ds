@@ -19,8 +19,9 @@ ICON_PNG   := $(firstword $(wildcard $(LOCAL)/icon.png) $(RES)/icon.png)
 BANNER_PNG := $(firstword $(wildcard $(LOCAL)/banner.png) $(RES)/banner.png)
 BANNER_WAV := $(firstword $(wildcard $(LOCAL)/banner.wav) $(RES)/banner.wav)
 APP_TITLE  := Mario Paint
-APP_DESC   := Native port - needs your own ROM
-APP_AUTHOR := homebrew
+APP_DESC   := Mario Paint
+# blank publisher (bannertool needs a non-empty one: a single space)
+APP_AUTHOR := $(EMPTY) $(EMPTY)
 
 TARGET := mariopaint
 BUILD  := build3ds
