@@ -11,7 +11,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
-enum { MOVIE_ABSOLUTE = 0x80 };  // buttons flag: dx/dy hold an absolute cursor position
+enum {
+  MOVIE_ABSOLUTE = 0x80,  // buttons flag: dx/dy hold an absolute cursor position
+  MOVIE_UIRAW = 0x40,     // with MOVIE_ABSOLUTE: dx/dy are 3DS bottom-screen coordinates (UI tests)
+};
 
 typedef struct MovieFrame {
   int16_t dx, dy;      // SNES Mouse motion this frame, or absolute position (MOVIE_ABSOLUTE)

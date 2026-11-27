@@ -36,6 +36,7 @@ target_link_libraries(mpgame PUBLIC Threads::Threads)
 
 # Desktop frontend.
 find_package(SDL2 REQUIRED)
-add_executable(mp src/platform/sdl/main.c)
+add_executable(mp src/platform/sdl/main.c src/platform/ui.c)
+target_include_directories(mp PRIVATE src/platform)
 target_link_libraries(mp PRIVATE mpgen mpgame SDL2::SDL2)
 target_compile_options(mp PRIVATE -Wall -Wextra -Wno-unused-parameter)

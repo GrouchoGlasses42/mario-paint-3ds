@@ -16,6 +16,8 @@
 //   --record=FILE      record input        --replay=FILE  replay input
 //   --trace=FILE       record an execution trace (merged into FILE) for tools/gen
 //   --script=FILE      scripted input (see src/runtime/script.h); ends the run when done
+//   --ui               (headless) run the 3DS interface: input goes through the side
+//                      buttons (script: uitap), screenshots show both 3DS screens
 //   --strokes=MODE     freehand strokes: connected, dotted (the original's look) or
 //                      original (game untouched; default except with --touch)
 // Headless
@@ -40,6 +42,7 @@
 #include "movie.h"
 #include "png.h"
 #include "render.h"
+#include "ui.h"
 #include "script.h"
 #include "trace.h"
 #include "ppu.h"
@@ -51,7 +54,7 @@
 
 typedef struct Options {
   const char* rom;
-  bool reference, validate, validateAll, verify, headless, touch, cyclesCheck, renderThread, audioHash;
+  bool reference, validate, validateAll, verify, headless, touch, cyclesCheck, renderThread, audioHash, ui;
   const char* disable;
   const char* only;
   const char* genDisable;
@@ -106,6 +109,7 @@ static void parseArgs(int argc, char** argv, Options* o) {
     else if(!strcmp(a, "--headless")) o->headless = true;
     else if(!strcmp(a, "--render-thread")) o->renderThread = true;
     else if(!strcmp(a, "--audio-hash")) o->audioHash = true;
+    else if(!strcmp(a, "--ui")) o->ui = true;
     else if(!strcmp(a, "--touch")) o->touch = true;
     else if(!strcmp(a, "--cycles-check")) o->cyclesCheck = o->reference = true;
     else if((v = OPT("--disable"))) o->disable = v;
@@ -155,9 +159,53 @@ static void frameToRgb(const uint8_t* px, uint8_t* rgb) {
 }
 
 static Render* g_render;  // --render-thread
+
+// --ui: the 3DS interface, with 3DS-layout buffers
+static Ui g_ui;
+static uint16_t g_uiFrame[256 * 240], g_uiTop[UI_TOP_W * UI_H], g_uiBottom[UI_BOT_W * UI_H];
+
+static void uiPicture(Snes* s) {
+  static uint8_t px[512 * 480 * 4];
+  snes_setPixels(s, px);
+  for(int y = 0; y < 224; y++) {
+    const uint8_t* row = px + (16 + y * 2) * 2048;
+    for(int x = 0; x < 256; x++) {
+      const uint8_t* p = row + x * 8;  // B, G, R, X
+      g_uiFrame[x * 240 + 231 - y] = ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3);
+    }
+  }
+}
+
+static void uiScreenshot(const Options* o, Runtime* rt, const char* tag, uint32_t frame) {
+  static uint8_t rgb[400 * 480 * 3];
+  memset(rgb, 0, sizeof(rgb));
+  ui_drawTop(&g_ui, rt, g_uiTop, g_uiFrame, "STATUS LINE");
+  memset(g_uiBottom, 0, sizeof(g_uiBottom));
+  memcpy(g_uiBottom + UI_GAME_X * 240, g_uiFrame, sizeof(g_uiFrame));
+  ui_drawBottom(&g_ui, rt, g_uiBottom);
+  for(int x = 0; x < 400; x++)
+    for(int y = 0; y < 240; y++) {
+      uint16_t c = g_uiTop[x * 240 + 239 - y];
+      uint8_t* d = rgb + (y * 400 + x) * 3;
+      d[0] = (c >> 11) << 3; d[1] = ((c >> 5) & 63) << 2; d[2] = (c & 31) << 3;
+    }
+  for(int x = 0; x < 320; x++)
+    for(int y = 0; y < 240; y++) {
+      uint16_t c = g_uiBottom[x * 240 + 239 - y];
+      uint8_t* d = rgb + ((240 + y) * 400 + 40 + x) * 3;
+      d[0] = (c >> 11) << 3; d[1] = ((c >> 5) & 63) << 2; d[2] = (c & 31) << 3;
+    }
+  mkdir(o->out, 0755);
+  char path[512];
+  snprintf(path, sizeof(path), "%s/%s_%06u.png", o->out, tag, frame);
+  if(png_writeRgb(path, rgb, 400, 480)) printf("screenshot: %s\n", path);
+}
 static uint64_t audioHashVal = 14695981039346656037ull;  // --audio-hash
 
+static Runtime* g_uiRt;
+
 static void screenshot(const Options* o, Snes* s, const char* tag, uint32_t frame) {
+  if(o->ui) { uiScreenshot(o, g_uiRt, tag, frame); return; }
   static uint8_t px[512 * 480 * 4];
   static uint8_t rgb[SCREEN_W * SCREEN_H * 3];
   if(g_render) {
@@ -265,6 +313,11 @@ int main(int argc, char** argv) {
   if(o.genOnly) { rt_selectGen(main_, "all", false); rt_selectGen(main_, o.genOnly, true); }
   if(o.genDisable) rt_selectGen(main_, o.genDisable, false);
   rt_applySettings(main_);
+  if(o.ui) {
+    if(!o.headless) { fprintf(stderr, "--ui needs --headless\n"); return 1; }
+    ui_init(&g_ui);
+    g_uiRt = main_;
+  }
   const char* strokes = o.strokes ? o.strokes : o.touch ? "connected" : "original";
   rt_setStrokeMode(main_, !strcmp(strokes, "connected") ? STROKE_CONNECTED
                           : !strcmp(strokes, "dotted") ? STROKE_DOTTED : STROKE_ORIGINAL);
@@ -397,7 +450,17 @@ int main(int argc, char** argv) {
     }
     movie_write(&rec, &fr);
 
-    applyInput(main_, &fr);
+    if(o.ui && (fr.buttons & MOVIE_ABSOLUTE)) {
+      // the 3DS interface: stylus = touch with the left button (relative
+      // mouse frames, e.g. a script's title-screen click, go to the game)
+      uiPicture(main_->snes);
+      bool raw = fr.buttons & MOVIE_UIRAW;
+      bool touching = (fr.buttons & MOVIE_ABSOLUTE) && (fr.buttons & 1);
+      int x = raw ? fr.dx : fr.dx + UI_GAME_X, y = raw ? fr.dy : fr.dy + UI_GAME_Y;
+      ui_frame(&g_ui, main_, touching, x, y, 0, g_uiFrame);
+    } else {
+      applyInput(main_, &fr);
+    }
     rt_runFrame(main_);
     if(ref) {
       applyInput(ref, &fr);

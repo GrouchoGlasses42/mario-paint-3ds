@@ -47,6 +47,16 @@ emulation side evaluates those lazily when read.
 game's cursor variables ($04DC/$04DE) and touch maps to the left button. The
 bottom screen shows the SNES picture 1:1 at (32, 8).
 
+**3DS interface** (`src/platform/ui.c`, platform independent; desktop `--ui`).
+Bottom screen: side-strip buttons (UNDO, ERASE/DRAW, SIZE, LINES/DOTS, PICK,
+PREV, ZOOM, R-BTN) that inject clicks on the game's own icons, so they act
+exactly like the originals. Game state used: $00AA screen (0 canvas, 1 shapes
+bar), $04D0 tool (0-2 pencil/brushes, 3 Mario, 4 spray, 5 fill, 6 stamp, 7
+eraser, 8 shapes), $04D1 colour index, $1992 eraser. Buttons act only when the
+game's tool bar / colour bar are on screen (checked from the picture: some
+tools replace the colour bar, where a "colour" click would pick something
+else). Top screen: magnified view around the cursor and a status panel.
+
 **Connected strokes.** The original stamps the brush once per frame, so a fast
 stroke leaves dots. The game has an unused connected-stroke mode (flag $09D4,
 read at $00:9C2F, only ever cleared): each frame it draws a line from the
@@ -92,7 +102,7 @@ bulk cycle stepping is bit-exact.
    PHP/PLP tracking. Remaining: hand ports for key routines (input, cursor,
    brush) replacing generated ones over time, for readability and touch-specific
    behaviour.
-7. 3DS polish: top-screen use, stroke smoothing for fast stylus moves, menus,
+7. 3DS polish: ~~top-screen use~~, ~~connected strokes~~, ~~side buttons~~;
    possibly the APU on a second core.
 
 ## Known differences from the original

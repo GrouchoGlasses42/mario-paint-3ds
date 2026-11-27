@@ -11,7 +11,7 @@
 #define CURSOR_Y 0x04DE
 #define MOVE_TIMEOUT 600
 
-enum { CMD_TOUCH, CMD_STROKE, CMD_WAIT, CMD_UNTIL, CMD_MOVE, CMD_MOVESPRITE, CMD_PRESS, CMD_RELEASE, CMD_RPRESS, CMD_RRELEASE, CMD_PAD, CMD_SHOT, CMD_LOG };
+enum { CMD_TOUCH, CMD_UITOUCH, CMD_STROKE, CMD_WAIT, CMD_UNTIL, CMD_MOVE, CMD_MOVESPRITE, CMD_PRESS, CMD_RELEASE, CMD_RPRESS, CMD_RRELEASE, CMD_PAD, CMD_SHOT, CMD_LOG };
 
 typedef struct Cmd {
   int op;
@@ -32,6 +32,7 @@ struct Script {
   uint16_t pad;
   uint32_t frame;
   bool absolute;     // touch mode: cursor placed directly
+  bool uiRaw;        // ax/ay are 3DS bottom-screen coordinates (uitap)
   int ax, ay;        // absolute cursor position
 };
 
@@ -85,6 +86,14 @@ Script* script_load(const char* path) {
       sscanf(rest, "%d %d", &x, &y);
       c.op = CMD_TOUCH; c.a = x; c.b = y; add(s, c);
       c.op = CMD_WAIT; c.a = 1; add(s, c);
+      c.op = CMD_PRESS; add(s, c);
+      c.op = CMD_WAIT; c.a = 3; add(s, c);
+      c.op = CMD_RELEASE; add(s, c);
+      c.op = CMD_WAIT; c.a = 4; add(s, c);
+    }
+    else if(!strcmp(op, "uitap")) {
+      sscanf(rest, "%d %d", &x, &y);
+      c.op = CMD_UITOUCH; c.a = x; c.b = y; add(s, c);
       c.op = CMD_PRESS; add(s, c);
       c.op = CMD_WAIT; c.a = 3; add(s, c);
       c.op = CMD_RELEASE; add(s, c);
@@ -174,7 +183,9 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
         s->timer++;
         break;
       case CMD_TOUCH:
+      case CMD_UITOUCH:
         s->absolute = true;
+        s->uiRaw = c->op == CMD_UITOUCH;
         s->ax = c->a;
         s->ay = c->b;
         s->pc++;
@@ -182,6 +193,7 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
       case CMD_STROKE:
         if(s->timer > c->c5) { s->timer = 0; s->pc++; continue; }
         s->absolute = true;
+        s->uiRaw = false;
         s->ax = c->a + (c->c3 - c->a) * s->timer / c->c5;
         s->ay = c->b + (c->c4 - c->b) * s->timer / c->c5;
         s->timer++;
@@ -235,6 +247,7 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
     out->dx = s->ax;
     out->dy = s->ay;
     out->buttons |= MOVIE_ABSOLUTE;
+    if(s->uiRaw) out->buttons |= MOVIE_UIRAW;
   }
   s->frame++;
   return s->pc < s->count || *shotName != NULL;

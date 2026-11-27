@@ -14,6 +14,7 @@
 //   drag X Y          press, move, release
 //   touch X Y         touch mode: place the cursor at (X, Y) directly (stays in touch mode)
 //   tap X Y           touch, press, release
+//   uitap X Y         tap at 3DS bottom-screen coordinates (desktop --ui: side buttons)
 //   stroke X1 Y1 X2 Y2 N   touch at P1, press, move to P2 over N frames, release
 //   pad BUTTONS N     hold port-2 joypad buttons (e.g. "start", "a+b") N frames
 //   shot NAME         save a screenshot (handled by the frontend)

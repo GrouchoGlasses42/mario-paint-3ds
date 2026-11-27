@@ -24,6 +24,7 @@
 #include "ppu.h"
 #include "prof.h"
 #include "render.h"
+#include "ui.h"
 
 #define DIR_PATH "sdmc:/3ds/mariopaint"
 #define SRAM_PATH DIR_PATH "/mariopaint.srm"
@@ -164,6 +165,34 @@ static void audioExit(void) {
 }
 
 // ---------------------------------------------------------------------------
+// Debug screenshots: with DIR_PATH/debug-shots present, both screens are saved
+// as BMP files every 10 seconds (for checking the interface in an emulator).
+
+static void saveBmp(const char* path, const u16* fb, int w) {
+  FILE* f = fopen(path, "wb");
+  if(!f) return;
+  int rowBytes = w * 3, size = 54 + rowBytes * 240;
+  uint8_t hdr[54] = { 'B', 'M' };
+  *(uint32_t*) (hdr + 2) = size;
+  hdr[10] = 54; hdr[14] = 40;
+  *(int32_t*) (hdr + 18) = w;
+  *(int32_t*) (hdr + 22) = 240;
+  hdr[26] = 1; hdr[28] = 24;
+  fwrite(hdr, 1, 54, f);
+  static uint8_t row[400 * 3];
+  for(int y = 239; y >= 0; y--) {  // BMP rows bottom up
+    for(int x = 0; x < w; x++) {
+      u16 c = fb[x * 240 + (239 - y)];
+      row[x * 3] = (c & 31) << 3;
+      row[x * 3 + 1] = ((c >> 5) & 63) << 2;
+      row[x * 3 + 2] = (c >> 11) << 3;
+    }
+    fwrite(row, 1, rowBytes, f);
+  }
+  fclose(f);
+}
+
+// ---------------------------------------------------------------------------
 // Battery save
 
 static uint32_t sramHash(Snes* s) {
@@ -185,10 +214,6 @@ static void saveSram(Snes* s) {
 int main(int argc, char** argv) {
   osSetSpeedupEnable(true);
   gfxInitDefault();
-  gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
-  gfxSetDoubleBuffering(GFX_BOTTOM, true);
-  consoleInit(GFX_TOP, NULL);
-  printf("Mario Paint - native 3DS port (WIP)\n\n");
 
   mkdir("sdmc:/3ds", 0777);
   mkdir(DIR_PATH, 0777);
@@ -198,13 +223,19 @@ int main(int argc, char** argv) {
   uint8_t* rom = readFile(DIR_PATH "/rom.sfc", &romSize);
   if(!rom) rom = readFile(DIR_PATH "/Mario Paint (Japan, USA).sfc", &romSize);
   if(!rom) {
-    printf("ROM not found. Put your dump at\n" DIR_PATH "/rom.sfc\n");
+    consoleInit(GFX_TOP, NULL);
+    printf("Mario Paint - native 3DS port\n\nROM not found. Put your dump at\n" DIR_PATH "/rom.sfc\n");
     waitForExit();
     gfxExit();
     return 0;
   }
 
   logf_("rom %d bytes\n", romSize);
+  // both screens: RGB565, double buffered (top: interface, bottom: picture + buttons)
+  gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
+  gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
+  gfxSetDoubleBuffering(GFX_TOP, true);
+  gfxSetDoubleBuffering(GFX_BOTTOM, true);
   Runtime* rt = rt_create(rom, romSize, true);
   logf_("runtime %p\n", (void*) rt);
   rt_applySettings(rt);
@@ -227,13 +258,20 @@ int main(int argc, char** argv) {
   if(!render) renderWhere = "inline";
   logf_("render %s\n", renderWhere);
   clearBottom();
-  printf("Generated routines: %d\nRendering: %s\n", g_numGenFuncs, renderWhere);
-  printf("Stylus: draw (connected strokes)\nHold L/R: dotted strokes\nHold D-pad/ABXY + stylus: right button\nSTART+SELECT: save and quit\n\n");
+  logf_("generated routines %d\n", g_numGenFuncs);
+  Ui ui;
+  ui_init(&ui);
+  const uint16_t* cur = NULL;  // newest picture (render thread layout), for the interface
+  char status[48];
+  snprintf(status, sizeof(status), audioOk ? "STARTING" : "NO SOUND: NEED DSPFIRM.CDC");
 
   prof_ticks = ticks;
   u64 lastReport = svcGetSystemTick();
   u64 busyTicks = 0;
-  int frames = 0, drawn = 0, cx = 128, cy = 112;
+  int frames = 0, drawn = 0;
+  unsigned tick = 0;
+  struct stat st;
+  bool debugShots = stat(DIR_PATH "/debug-shots", &st) == 0;
   // Adaptive frame skip: if emulating a frame takes longer than a 3DS frame,
   // skip drawing the next one (at most 2 in a row) so the game and the sound
   // keep full speed.
@@ -248,19 +286,14 @@ int main(int argc, char** argv) {
     hidScanInput();
     u32 held = hidKeysHeld();
     if((held & KEY_START) && (held & KEY_SELECT)) break;
-    touchPosition tp;
+    touchPosition tp = { 0, 0 };
     bool touching = held & KEY_TOUCH;
-    if(touching) {
-      hidTouchRead(&tp);
-      cx = tp.px - OFS_X;
-      cy = tp.py - OFS_Y;
-    }
+    if(touching) hidTouchRead(&tp);
     const u32 rightKeys = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B | KEY_X | KEY_Y;
-    bool right = touching && (held & rightKeys);
-    rt_setStrokeMode(rt, (held & (KEY_L | KEY_R)) ? STROKE_DOTTED : STROKE_CONNECTED);
-    // Place the cursor only while the stylus is down; otherwise the game keeps
-    // control of it (some screens move or reuse the cursor variables).
-    rt_setInput(rt, touching ? cx : 0, touching ? cy : 0, touching, touching && !right, right, 0);
+    unsigned keys = ((held & (KEY_L | KEY_R)) ? UI_KEY_DOTTED : 0) | ((held & rightKeys) ? UI_KEY_RIGHT : 0);
+    // side buttons, or the game (the cursor is placed only while the stylus
+    // is down; otherwise the game keeps control of it)
+    ui_frame(&ui, rt, touching, tp.px, tp.py, keys, cur);
 
     u64 t0 = svcGetSystemTick();
     bool show;
@@ -268,7 +301,10 @@ int main(int argc, char** argv) {
       rt_runFrame(rt);
       const uint16_t* f = render_latest(render);  // newest finished frame, if any
       show = f != NULL;
-      if(show) showFrame(f);
+      if(show) {
+        cur = f;
+        showFrame(f);
+      }
     } else {
       ppu_skipRender = skipNext;
       rt_runFrame(rt);
@@ -281,9 +317,20 @@ int main(int argc, char** argv) {
 
     if(show) {
       drawn++;
-      gfxFlushBuffers();
-      gfxSwapBuffers();
+      ui_drawBottom(&ui, rt, (uint16_t*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL));
     }
+    bool top = (++tick & 1) == 0;  // the top screen at 30 Hz
+    if(top) ui_drawTop(&ui, rt, (uint16_t*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), cur, status);
+    if(show || top) gfxFlushBuffers();
+    if(show) gfxScreenSwapBuffers(GFX_BOTTOM, false);
+    if(debugShots && top && tick % 600 == 0) {
+      char path[64];
+      snprintf(path, sizeof(path), DIR_PATH "/shot%u_top.bmp", tick / 600);
+      saveBmp(path, (u16*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), 400);
+      snprintf(path, sizeof(path), DIR_PATH "/shot%u_bottom.bmp", tick / 600);
+      saveBmp(path, (u16*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL), 320);
+    }
+    if(top) gfxScreenSwapBuffers(GFX_TOP, false);
     bool slow = spent > frameBudget;
     skipNext = !render && slow && skipRun < 2;
     skipRun = skipNext ? skipRun + 1 : 0;
@@ -300,7 +347,7 @@ int main(int argc, char** argv) {
     if(now - lastReport >= SYSCLOCK_ARM11) {
       double secs = (double) (now - lastReport) / SYSCLOCK_ARM11;
       double ms = (double) busyTicks / frames * 1000.0 / SYSCLOCK_ARM11;
-      printf("\x1b[14;0H%5.1f game fps, %5.1f drawn, %5.1f ms/frame   \n", frames / secs, drawn / secs, ms);
+      snprintf(status, sizeof(status), "%.0f FPS  %.1f MS%s", frames / secs, ms, audioOk ? "" : "  NO SOUND");
       double toMs = 1000.0 / SYSCLOCK_ARM11 / frames;
       uint32_t rDrawn = 0, rSkipped = 0;
       if(render) render_stats(render, &rDrawn, &rSkipped);
