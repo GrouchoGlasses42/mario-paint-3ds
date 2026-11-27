@@ -2,6 +2,8 @@
 #   make -f Makefile.3ds            -> mariopaint.3dsx
 #   make -f Makefile.3ds cia        -> mariopaint.cia (needs makerom and bannertool,
 #                                      on PATH or built in .tools/, see README)
+#   ROM=your.sfc                    packs your ROM into the app (RomFS), so it
+#                                   does not have to be on the SD card
 # Generated code in gen/ (from your ROM, see tools/gen) is linked in when
 # present; without it the game runs on the interpreter + hand ports. A build
 # containing gen/ is derived from your ROM: keep it for personal use.
@@ -25,6 +27,12 @@ APP_AUTHOR := $(EMPTY) $(EMPTY)
 
 TARGET := mariopaint
 BUILD  := build3ds
+ROM    ?=
+ROMFS  := $(BUILD)/romfs
+ifneq ($(ROM),)
+  ROMFS_ROM := $(ROMFS)/rom.sfc
+  3DSX_ROMFS := --romfs=$(ROMFS)
+endif
 ARCH   := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -O2 -g -std=gnu11 -mword-relocations -ffunction-sections $(ARCH) -D__3DS__ \
           -I$(DEVKITPRO)/libctru/include -Isrc/snes -Isrc/runtime -Isrc/game -Isrc/platform -Isrc/third_party/shine
@@ -69,8 +77,15 @@ $(BUILD)/$(TARGET).smdh: $(ICON_PNG)
 	@mkdir -p $(BUILD)
 	@$(TOOLS)/smdhtool --create "$(APP_TITLE)" "$(APP_DESC)" "$(APP_AUTHOR)" $< $@
 
-$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh
-	@$(TOOLS)/3dsxtool $< $@ --smdh=$(BUILD)/$(TARGET).smdh
+# the ROM in the RomFS (only file there; the app reads romfs:/rom.sfc first)
+# (ROM may contain spaces, so it is not a prerequisite: copied when it differs)
+$(ROMFS)/rom.sfc: FORCE
+	@test -f "$(ROM)" || { echo "ROM not found: $(ROM)"; exit 1; }
+	@mkdir -p $(ROMFS)
+	@cmp -s "$(ROM)" $@ || cp "$(ROM)" $@
+
+$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh $(ROMFS_ROM)
+	@$(TOOLS)/3dsxtool $< $@ --smdh=$(BUILD)/$(TARGET).smdh $(3DSX_ROMFS)
 	@echo built $@
 
 cia: $(TARGET).cia
@@ -83,8 +98,14 @@ $(BUILD)/icon.icn: $(ICON_PNG)
 	@mkdir -p $(BUILD)
 	@$(BANNERTOOL) makesmdh -s "$(APP_TITLE)" -l "$(APP_DESC)" -p "$(APP_AUTHOR)" -i $< -o $@
 
-$(TARGET).cia: $(BUILD)/$(TARGET).elf $(BUILD)/banner.bnr $(BUILD)/icon.icn $(RES)/app.rsf
-	@$(MAKEROM) -f cia -o $@ -target t -exefslogo -elf $(BUILD)/$(TARGET).elf -rsf $(RES)/app.rsf \
+# app.rsf, plus the RomFS section when the ROM is packed
+$(BUILD)/app.rsf: $(RES)/app.rsf $(ROMFS_ROM)
+	@mkdir -p $(BUILD)
+	@cp $< $@
+	@$(if $(ROMFS_ROM),printf '\nRomFs:\n  RootPath: $(ROMFS)\n' >> $@)
+
+$(TARGET).cia: $(BUILD)/$(TARGET).elf $(BUILD)/banner.bnr $(BUILD)/icon.icn $(BUILD)/app.rsf
+	@$(MAKEROM) -f cia -o $@ -target t -exefslogo -elf $(BUILD)/$(TARGET).elf -rsf $(BUILD)/app.rsf \
 	  -icon $(BUILD)/icon.icn -banner $(BUILD)/banner.bnr
 	@echo built $@
 
@@ -92,4 +113,5 @@ clean:
 	rm -rf $(BUILD) $(TARGET).3dsx $(TARGET).cia
 
 -include $(OBJ:.o=.d)
-.PHONY: all cia clean
+.PHONY: all cia clean FORCE
+FORCE:

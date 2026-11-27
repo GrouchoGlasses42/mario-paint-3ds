@@ -15,7 +15,8 @@ supply your own ROM dump:
 
 The software reads the graphics, the samples, the music and the code from the
 ROM. It reads some of this data when it runs. It reads the code when you build
-it (`gen/`).
+it (`gen/`). The build puts your ROM into the app, thus you do not copy the
+ROM to the SD card.
 
 ## How the port operates
 
@@ -55,12 +56,15 @@ SDL2 is not necessary for the 3DS version.
    ```
 
 2. Wait approximately 90 seconds. The script makes `mariopaint.cia` and
-   `mariopaint.3dsx`.
+   `mariopaint.3dsx`. The two files contain your ROM.
 3. Install `mariopaint.cia` with FBI. As an alternative, copy
    `mariopaint.3dsx` to `sdmc:/3ds/` and start it from the Homebrew Launcher.
-4. Copy your ROM to `sdmc:/3ds/mariopaint/rom.sfc`.
-5. Copy the DSP firmware to `sdmc:/3ds/dspfirm.cdc`. Without this file, there
-   is no sound. To get the file, run the DSP1 homebrew one time.
+4. Make sure that the DSP firmware is in `sdmc:/3ds/dspfirm.cdc`. Without
+   this file, there is no sound. To dump the file with Luma3DS, do these
+   steps one time:
+   1. Push L, Down and SELECT at the same time. The Rosalina menu opens.
+   2. Select **Miscellaneous options**.
+   3. Select **Dump DSP firmware**.
 
 The script does these steps:
 
@@ -70,7 +74,8 @@ The script does these steps:
 4. It makes the HOME Menu icon and the jingle from your ROM. The jingle is
    the start of the title music.
 5. It builds makerom and bannertool, if necessary.
-6. It makes `mariopaint.cia` and `mariopaint.3dsx`.
+6. It makes `mariopaint.cia` and `mariopaint.3dsx`, with your ROM in their
+   RomFS.
 
 The default icon is the undo dog. To use a different icon, set `ICON`, for
 example `ICON=heart tools/build_cia.sh ...`. The icons are: `undodog`,
@@ -95,8 +100,8 @@ ignores the `res/3ds/local/` folder.
 ```
 tools/gen/gen.sh rom.sfc                   # native code (the desktop build is necessary)
 python3 tools/make_rom_assets.py rom.sfc   # icon, jingle and banner, into res/3ds/local
-make -f Makefile.3ds                       # makes mariopaint.3dsx
-make -f Makefile.3ds cia                   # makes mariopaint.cia (makerom and bannertool on PATH or in .tools/)
+make -f Makefile.3ds ROM=rom.sfc           # makes mariopaint.3dsx, with the ROM in it
+make -f Makefile.3ds cia ROM=rom.sfc       # makes mariopaint.cia (makerom and bannertool on PATH or in .tools/)
 ```
 
 ## Use the 3DS version
@@ -166,7 +171,7 @@ All the files are in `sdmc:/3ds/mariopaint/`.
 
 | File | Content |
 |---|---|
-| `rom.sfc` | Your ROM dump. |
+| `rom.sfc` | Your ROM dump. This file is necessary only if the app does not contain the ROM (a build without `ROM=`). |
 | `mariopaint.srm` | The battery save. |
 | `slot1.state` to `slot5.state` | The save states. |
 | `slot1.thm` to `slot5.thm` | The thumbnails of the save states. |

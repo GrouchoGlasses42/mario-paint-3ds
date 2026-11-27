@@ -98,9 +98,11 @@ fi
 echo "ok"
 
 step "Building the 3DS port"
-rm -f "$ROOT"/build3ds/*.smdh "$ROOT"/build3ds/*.bnr "$ROOT"/build3ds/*.icn
-make -C "$ROOT" -f Makefile.3ds -j "$JOBS" | tail -1
-make -C "$ROOT" -f Makefile.3ds cia MAKEROM="$MAKEROM" BANNERTOOL="$BANNERTOOL" | tail -1
+rm -rf "$ROOT"/build3ds/*.smdh "$ROOT"/build3ds/*.bnr "$ROOT"/build3ds/*.icn "$ROOT"/build3ds/romfs \
+  "$ROOT/mariopaint.3dsx" "$ROOT/mariopaint.cia"
+# the ROM is packed into the app (RomFS)
+make -C "$ROOT" -f Makefile.3ds -j "$JOBS" ROM="$ROM" | tail -1
+make -C "$ROOT" -f Makefile.3ds cia ROM="$ROM" MAKEROM="$MAKEROM" BANNERTOOL="$BANNERTOOL" | tail -1
 
 cat <<EOF
 
@@ -108,7 +110,8 @@ Done:
   $ROOT/mariopaint.cia    install with FBI
   $ROOT/mariopaint.3dsx   or run from the Homebrew Launcher
 
-On the SD card, also put your ROM at sdmc:/3ds/mariopaint/rom.sfc
-(and sdmc:/3ds/dspfirm.cdc for sound, dumped once with DSP1).
-These files contain code and art made from your ROM: do not share them.
+Your ROM is inside both files. For sound, the SD card needs
+sdmc:/3ds/dspfirm.cdc: dump it once with Luma3DS (hold L + Down + SELECT,
+Miscellaneous options, Dump DSP firmware).
+These files contain your ROM and code made from it: do not share them.
 EOF

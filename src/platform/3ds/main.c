@@ -6,7 +6,8 @@
 // game's own SPC700 driver on the emulated S-DSP, played through NDSP.
 //
 // Files on the SD card, in sdmc:/3ds/mariopaint/:
-//   rom.sfc (or "Mario Paint (Japan, USA).sfc")  your ROM dump, required
+//   rom.sfc (or "Mario Paint (Japan, USA).sfc")  your ROM dump, if not packed
+//                                                in the app (romfs:/rom.sfc)
 //   mariopaint.srm                               battery save
 //   slot1.state .. slot5.state, slotN.thm        save states (whole machine, thumbnails)
 //   settings.ini                                 settings
@@ -117,7 +118,7 @@ static bool audioOk;
 
 static void audioInit(void) {
   if(R_FAILED(ndspInit())) {
-    printf("No sound: NDSP unavailable (dump dspfirm.cdc\nwith DSP1 to enable audio).\n");
+    printf("No sound: NDSP unavailable. Dump the DSP\nfirmware with Luma3DS: L+Down+SELECT,\nMiscellaneous options, Dump DSP firmware.\n");
     return;
   }
   ndspSetOutputMode(NDSP_OUTPUT_STEREO);
@@ -479,12 +480,20 @@ int main(int argc, char** argv) {
   mkdir(DIR_PATH, 0777);
   logFile = fopen(DIR_PATH "/log.txt", "w");
   logf_("start %s\n", MP_VERSION);
+  // the ROM: packed in the app by tools/build_cia.sh (it matches the
+  // generated code), else on the SD card
   size_t romFileSize = 0;
-  uint8_t* romFile = store_read(DIR_PATH "/rom.sfc", &romFileSize);
+  uint8_t* romFile = NULL;
+  if(R_SUCCEEDED(romfsInit())) {
+    romFile = store_read("romfs:/rom.sfc", &romFileSize);
+    romfsExit();
+    if(romFile) logf_("rom from romfs\n");
+  }
+  if(!romFile) romFile = store_read(DIR_PATH "/rom.sfc", &romFileSize);
   if(!romFile) romFile = store_read(DIR_PATH "/Mario Paint (Japan, USA).sfc", &romFileSize);
   if(!romFile) {
     consoleInit(GFX_TOP, NULL);
-    printf("Mario Paint - native 3DS port\n\nROM not found. Put your dump at\n" DIR_PATH "/rom.sfc\n");
+    printf("Mario Paint - native 3DS port\n\nROM not found. Build the app with\ntools/build_cia.sh, or put your dump at\n" DIR_PATH "/rom.sfc\n");
     waitForExit();
     gfxExit();
     return 0;
