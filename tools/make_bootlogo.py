@@ -8,8 +8,9 @@ It takes makerom's own Homebrew logo (an LZ11-compressed darc archive: blue
 waves, floating squares and a white word, from makerom's ncch_logo.h) and
 replaces the word's texture with the logo from the banner image. The layout
 draws that texture as white with its brightness as opacity, so the logo shows
-as white letters over the waves. The texture is ETC1 (encoded with devkitPro's
-tex3ds). Makefile.3ds passes the result to makerom with -logo.
+as white letters. The waves and squares (on both screens) are made black, so
+the splash is the white logo on black. Textures are ETC1 (encoded with
+devkitPro's tex3ds). Makefile.3ds passes the result to makerom with -logo.
 """
 import os, re, struct, subprocess, sys, tempfile
 
@@ -135,6 +136,20 @@ def logo_texture(banner, path):
     write_png(path, TEX_W, TEX_H, tex)
 
 
+def etc1(png, tmp):
+    out = os.path.join(tmp, 'tex.etc1')
+    subprocess.run([TEX3DS, '-f', 'etc1', '-q', 'high', '-r', '-z', 'none', '-o', out, png], check=True,
+                   capture_output=True)
+    return open(out, 'rb').read()[4:]  # after tex3ds's 4-byte header
+
+
+def replace(darc, name, data):
+    off, size = darc_file(darc, name)
+    if len(data) != size - 0x28:
+        sys.exit(f'{name}: unexpected texture size {len(data)} (want {size - 0x28})')
+    darc[off:off + len(data)] = data  # the CLIM footer (size, format) stays
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -142,16 +157,14 @@ def main():
         sys.exit(f'{LOGO_H} not found (makerom source, cloned by tools/build_cia.sh)')
     m = re.search(r'Homebrew_LZ\[0x2000\]\s*=\s*\{(.*?)\};', open(LOGO_H).read(), re.S)
     darc = bytearray(lz11_decompress(bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{2})', m.group(1)))))
-    off, size = darc_file(darc, 'logo.bclim')
     with tempfile.TemporaryDirectory() as tmp:
-        png, etc = os.path.join(tmp, 'logo.png'), os.path.join(tmp, 'logo.etc1')
+        png = os.path.join(tmp, 'tex.png')
         logo_texture(sys.argv[1], png)
-        subprocess.run([TEX3DS, '-f', 'etc1', '-q', 'high', '-r', '-z', 'none', '-o', etc, png], check=True,
-                       capture_output=True)
-        data = open(etc, 'rb').read()[4:]  # after tex3ds's 4-byte header
-    if len(data) != size - 0x28:
-        sys.exit(f'unexpected texture size {len(data)} (want {size - 0x28})')
-    darc[off:off + len(data)] = data  # the CLIM footer (size, format) stays
+        replace(darc, 'logo.bclim', etc1(png, tmp))
+        # black background: the waves (256x64) and the floating squares (256x256)
+        for name, (w, h) in (('waves.bclim', (256, 64)), ('bubbles.bclim', (256, 256))):
+            write_png(png, w, h, [(0, 0, 0, 255)] * (w * h))
+            replace(darc, name, etc1(png, tmp))
     lz = lz11_compress(bytes(darc))
     if lz11_decompress(lz) != bytes(darc):
         sys.exit('LZ11 round trip failed')
