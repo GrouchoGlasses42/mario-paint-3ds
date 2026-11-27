@@ -48,7 +48,8 @@ game's cursor variables ($04DC/$04DE) and touch maps to the left button. The
 bottom screen shows the SNES picture 1:1 at (32, 8).
 
 **3DS interface** (`src/platform/ui.c`, platform independent; desktop `--ui`).
-Bottom screen: the picture at 1:1 and a SAVE PHOTO button (the JPEG encoder in
+Bottom screen: the picture at 1:1, LINES/DOTS and ZOOM buttons on the left,
+and a SAVE PHOTO button (the JPEG encoder in
 `src/platform/jpeg.c` writes `DCIM/100NIN03/HNI_####.JPG` with Exif
 Make/Model, encoded on a low-priority thread). In the music composer
 (screen 11) it is SAVE SONG: it clicks the composer's PLAY (and STOP first if
@@ -57,7 +58,9 @@ one second, and writes `songs/SONG_####.WAV` on the same thread. Top screen: mag
 around the cursor and a panel (tool, colours, stroke style, status). Game
 state used: $00AA screen (0 canvas, 1 shapes bar), $04D0 tool (0-2
 pencil/brushes, 3 Mario, 4 spray, 5 fill, 6 stamp, 7 eraser, 8 shapes), $04D1
-colour index, $1992 eraser. (An earlier version had more side buttons that
+colour index, $1992 eraser. Gnat Attack (screen 7) pauses with $0112 = $0127
+= 2; its pause menu has its own pointer at $7F:000C/$7F:000E, moved only by
+mouse motion, so touches also write it there (otherwise EXIT was unreachable). (An earlier version had more side buttons that
 clicked the game's icons; removed at the user's request.)
 
 **Connected strokes.** The original stamps the brush once per frame, so a fast

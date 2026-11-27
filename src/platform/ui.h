@@ -1,8 +1,9 @@
 // 3DS interface around the game picture (platform independent, so the desktop
 // build can drive and screenshot it).
 //
-// Bottom screen (320x240): the SNES picture at 1:1 in the middle (32, 8), and
-// a SAVE button in the right-hand strip: SAVE PHOTO saves the picture as a
+// Bottom screen (320x240): the SNES picture at 1:1 in the middle (32, 8).
+// Left strip: LINES/DOTS (stroke style; L/R inverts it while held) and ZOOM
+// (top-screen magnification). Right strip: SAVE PHOTO saves the picture as a
 // photo; in the music composer it is SAVE SONG, which plays the song from the
 // start (with the game's PLAY button) and records it as a WAV file. The rest
 // of the strips belongs to the game: touches there reach the picture edge.
@@ -34,7 +35,8 @@ enum { UI_SONG_IDLE, UI_SONG_STARTING, UI_SONG_RECORDING, UI_SONG_TAIL };
 typedef struct Ui {
   bool wasDown;
   int region;          // of the current touch: game, save button
-  bool dotted;         // stroke style this frame (L/R)
+  bool dotsSticky;     // LINES/DOTS button
+  bool dotted;         // stroke style this frame (button, L/R)
   int colour, prevColour;  // palette indices, -1 = unknown
   int cursorX, cursorY;
   int zoom;
@@ -51,7 +53,7 @@ typedef struct Ui {
   // clicks injected on game buttons (PLAY/STOP)
   UiClick macro[24];
   int macroLen, macroPos;
-  int pressFlash;
+  int pressFlash, flashButton;
   char message[40];
   int messageFrames;
 } Ui;

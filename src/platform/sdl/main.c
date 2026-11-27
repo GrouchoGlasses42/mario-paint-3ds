@@ -472,7 +472,8 @@ int main(int argc, char** argv) {
       bool raw = fr.buttons & MOVIE_UIRAW;
       bool touching = (fr.buttons & MOVIE_ABSOLUTE) && (fr.buttons & 1);
       int x = raw ? fr.dx : fr.dx + UI_GAME_X, y = raw ? fr.dy : fr.dy + UI_GAME_Y;
-      unsigned keys = (fr.pad & 0xc00) ? UI_KEY_DOTTED : 0;  // script "hold l": the 3DS L/R keys
+      // script "hold": l/r = the 3DS L/R keys; pad/a/b/x/y = right button
+      unsigned keys = ((fr.pad & 0xc00) ? UI_KEY_DOTTED : 0) | ((fr.pad & 0x3f3) ? UI_KEY_RIGHT : 0);
       ui_frame(&g_ui, main_, touching, x, y, keys, g_uiFrame);
     } else {
       applyInput(main_, &fr);

@@ -97,10 +97,13 @@ Install it with FBI. The ROM and save live in the same SD folder as for the
 the 3dsx, a CIA built with `gen/` is for personal use only.
 
 Controls: stylus = cursor and left button, drawing connected strokes; hold L or
-R = dotted strokes (how the original draws when the mouse moves fast); hold the
+R = the other stroke style (dotted is how the original draws when the mouse
+moves fast); hold the
 D-pad or A/B/X/Y while touching = right button; START + SELECT = save and quit.
 
-The bottom screen keeps the picture at 1:1. The button in the right strip:
+The bottom screen keeps the picture at 1:1. In the left strip, LINES/DOTS sets
+the stroke style (holding L or R swaps it while held) and ZOOM sets the
+top-screen magnification (3x/4x/6x). The button in the right strip:
 
 - **SAVE PHOTO** saves the picture as a photo (`sdmc:/DCIM/100NIN03/HNI_####.JPG`,
   640x480 with the picture at 2x), for the 3DS Camera app's album.

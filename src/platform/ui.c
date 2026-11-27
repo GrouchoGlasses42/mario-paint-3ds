@@ -17,6 +17,12 @@
 #define PLAYBAR_Y 176
 #define SONG_TAIL 60      // frames recorded after the song ends (notes ring out)
 #define SONG_MAX (60 * 60 * 5)
+// Gnat Attack's pause menu (screen 7 with $0112 = $0127 = 2) has its own
+// pointer, moved only by mouse motion: touches also place it.
+#define G_GNAT_STATE1 0x0112
+#define G_GNAT_STATE2 0x0127
+#define G_PAUSE_PTR_X 0x1000C  // $7F:000C, word
+#define G_PAUSE_PTR_Y 0x1000E
 
 static const char* toolNames[9] = { "PENCIL", "BRUSH M", "BRUSH L", "MARIO", "SPRAY", "FILL", "STAMP", "ERASER", "SHAPES" };
 
@@ -41,7 +47,22 @@ static uint16_t frameAt(const uint16_t* frame, int x, int y) {
 #define SAVE_X (UI_BOT_W - STRIP_W)
 #define SAVE_Y 84
 #define SAVE_H 72
-enum { R_NONE, R_GAME, R_SAVE };
+#define DOTS_Y 40
+#define ZOOM_Y 128
+#define LEFT_H 72
+enum { R_NONE, R_GAME, R_SAVE, R_DOTS, R_ZOOM };
+
+static int buttonAt(int x, int y) {
+  if(x >= SAVE_X && y >= SAVE_Y && y < SAVE_Y + SAVE_H) return R_SAVE;
+  if(x < STRIP_W && y >= DOTS_Y && y < DOTS_Y + LEFT_H) return R_DOTS;
+  if(x < STRIP_W && y >= ZOOM_Y && y < ZOOM_Y + LEFT_H) return R_ZOOM;
+  return R_GAME;
+}
+
+static bool gnatPaused(Runtime* rt) {
+  const uint8_t* r = rt->snes->ram;
+  return r[G_SCREEN] == 7 && r[G_SCREEN + 1] == 0 && r[G_GNAT_STATE1] == 2 && r[G_GNAT_STATE2] == 2;
+}
 
 static bool inComposer(Runtime* rt) { return gameScreen(rt) == SCREEN_COMPOSER; }
 static bool songPlaying(Runtime* rt) { return rt->snes->ram[G_PLAYING] != 0; }
@@ -108,7 +129,6 @@ static void songStep(Ui* ui, Runtime* rt) {
   }
 }
 
-static bool onSave(int x, int y) { return x >= SAVE_X && y >= SAVE_Y && y < SAVE_Y + SAVE_H; }
 
 void ui_init(Ui* ui) {
   memset(ui, 0, sizeof(*ui));
@@ -136,7 +156,7 @@ void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, c
   followGame(ui, rt);
   if(ui->pressFlash) ui->pressFlash--;
   if(ui->messageFrames) ui->messageFrames--;
-  ui->dotted = keys & UI_KEY_DOTTED;
+  ui->dotted = ((keys & UI_KEY_DOTTED) != 0) != ui->dotsSticky;
   rt_setStrokeMode(rt, ui->dotted ? STROKE_DOTTED : STROKE_CONNECTED);
 
   bool down = touching && !ui->wasDown;
@@ -144,15 +164,18 @@ void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, c
   songStep(ui, rt);
   if(!touching) ui->region = R_NONE;
   else if(down) {
-    if(onSave(x, y)) {
-      ui->region = R_SAVE;
+    ui->region = buttonAt(x, y);
+    if(ui->region != R_GAME) {
       ui->pressFlash = 8;
+      ui->flashButton = ui->region;
+    }
+    if(ui->region == R_DOTS) ui->dotsSticky = !ui->dotsSticky;
+    else if(ui->region == R_ZOOM) ui->zoom = ui->zoom == 3 ? 4 : ui->zoom == 4 ? 6 : 3;
+    else if(ui->region == R_SAVE) {
       if(inComposer(rt) || ui->songState != UI_SONG_IDLE) songButton(ui, rt);
       else if(ui->saving) ui_message(ui, "STILL SAVING...", 90);
       else if(!frame) ui_message(ui, "NOTHING TO SAVE YET", 90);
       else if(ui->save) ui->save(ui->saveCtx, frame);
-    } else {
-      ui->region = R_GAME;
     }
   }
 
@@ -167,6 +190,11 @@ void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, c
     int gx = x - UI_GAME_X, gy = y - UI_GAME_Y;
     gx = gx < 0 ? 0 : gx > 255 ? 255 : gx;
     gy = gy < 0 ? 0 : gy > 223 ? 223 : gy;
+    if(gnatPaused(rt)) {
+      uint8_t* r = rt->snes->ram;
+      r[G_PAUSE_PTR_X] = gx; r[G_PAUSE_PTR_X + 1] = 0;
+      r[G_PAUSE_PTR_Y] = gy; r[G_PAUSE_PTR_Y + 1] = 0;
+    }
     rt_setInput(rt, gx, gy, true, !right, right, 0);
     ui->cursorX = gx;
     ui->cursorY = gy;
@@ -221,7 +249,7 @@ static void drawTextCentred(uint16_t* fb, int w, int cx, int y, const char* t, u
 
 static void drawSongButton(Ui* ui, uint16_t* fb, int w) {
   bool rec = ui->songState != UI_SONG_IDLE;
-  uint16_t bg = ui->pressFlash ? C_FLASH : rec ? C_REC : ui->saving ? C_ACTIVE : C_BUTTON;
+  uint16_t bg = ui->pressFlash && ui->flashButton == R_SAVE ? C_FLASH : rec ? C_REC : ui->saving ? C_ACTIVE : C_BUTTON;
   uint16_t fg = ui->saving && !rec ? C_DARK : C_TEXT;
   fillRect(fb, w, SAVE_X + 2, SAVE_Y + 2, STRIP_W - 4, SAVE_H - 4, bg);
   int cx = SAVE_X + STRIP_W / 2;
@@ -239,12 +267,35 @@ static void drawSongButton(Ui* ui, uint16_t* fb, int w) {
   drawTextCentred(fb, w, cx, SAVE_Y + 48, ui->saving ? "..." : "SONG", fg, 1);
 }
 
+static void drawLeftButtons(Ui* ui, uint16_t* fb, int w) {
+  const int cx = STRIP_W / 2;
+  // LINES/DOTS: lit while dotted is the sticky style
+  uint16_t bg = ui->pressFlash && ui->flashButton == R_DOTS ? C_FLASH : ui->dotsSticky ? C_ACTIVE : C_BUTTON;
+  uint16_t fg = ui->dotsSticky ? C_DARK : C_TEXT;
+  fillRect(fb, w, 2, DOTS_Y + 2, STRIP_W - 4, LEFT_H - 4, bg);
+  if(ui->dotsSticky) for(int i = 0; i < 4; i++) fillRect(fb, w, cx - 9 + i * 5, DOTS_Y + 18, 3, 3, fg);
+  else fillRect(fb, w, cx - 9, DOTS_Y + 18, 18, 3, fg);
+  drawTextCentred(fb, w, cx, DOTS_Y + 34, ui->dotsSticky ? "DOTS" : "LINES", fg, 1);
+  drawTextCentred(fb, w, cx, DOTS_Y + 48, "L/R", ui->dotsSticky ? C_DARK : C_TEXT_OFF, 1);
+  // ZOOM
+  bg = ui->pressFlash && ui->flashButton == R_ZOOM ? C_FLASH : C_BUTTON;
+  fillRect(fb, w, 2, ZOOM_Y + 2, STRIP_W - 4, LEFT_H - 4, bg);
+  frameRect(fb, w, cx - 6, ZOOM_Y + 12, 10, 10, C_TEXT);  // magnifier
+  fillRect(fb, w, cx + 3, ZOOM_Y + 21, 2, 2, C_TEXT);
+  fillRect(fb, w, cx + 5, ZOOM_Y + 23, 2, 2, C_TEXT);
+  drawTextCentred(fb, w, cx, ZOOM_Y + 34, "ZOOM", C_TEXT, 1);
+  char z[8];
+  snprintf(z, sizeof(z), "%dX", ui->zoom);
+  drawTextCentred(fb, w, cx, ZOOM_Y + 48, z, C_TEXT, 1);
+}
+
 void ui_drawBottom(Ui* ui, Runtime* rt, uint16_t* fb) {
   const int w = UI_BOT_W;
   fillRect(fb, w, 0, 0, STRIP_W, UI_H, C_BG);
   fillRect(fb, w, SAVE_X, 0, STRIP_W, UI_H, C_BG);
+  drawLeftButtons(ui, fb, w);
   if(inComposer(rt) || ui->songState != UI_SONG_IDLE) { drawSongButton(ui, fb, w); return; }
-  uint16_t bg = ui->pressFlash ? C_FLASH : ui->saving ? C_ACTIVE : C_BUTTON;
+  uint16_t bg = ui->pressFlash && ui->flashButton == R_SAVE ? C_FLASH : ui->saving ? C_ACTIVE : C_BUTTON;
   uint16_t fg = ui->saving ? C_DARK : C_TEXT;
   fillRect(fb, w, SAVE_X + 2, SAVE_Y + 2, STRIP_W - 4, SAVE_H - 4, bg);
   int cx = SAVE_X + STRIP_W / 2;
@@ -297,11 +348,17 @@ void ui_drawTop(Ui* ui, Runtime* rt, uint16_t* fb, const uint16_t* frame, const 
   swatch(fb, w, px + 120, y, 20, ui->prevColour);
   y += 34;
   drawText(fb, w, px + 10, y, "STROKES", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 60, y, ui->dotted ? "DOTS (L/R)" : "LINES", ui->dotted ? C_ACTIVE : C_TEXT, 1);
+  drawText(fb, w, px + 60, y, ui->dotted ? "DOTS" : "LINES", ui->dotted ? C_ACTIVE : C_TEXT, 1);
+  y += 14;
+  char zbuf[8];
+  snprintf(zbuf, sizeof(zbuf), "%dX", z);
+  drawText(fb, w, px + 10, y, "ZOOM", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 60, y, zbuf, C_TEXT, 1);
   y += 18;
   if(ui->messageFrames) drawText(fb, w, px + 10, y, ui->message, C_ACTIVE, 1);
   y = 168;
-  drawText(fb, w, px + 10, y, "HOLD L/R: DOTS", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y, "HOLD L/R: SWAP", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y - 11, "LINES/DOTS", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 11, "HOLD PAD/ABXY:", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 22, "  RIGHT BUTTON", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 33, "START+SELECT: QUIT", C_TEXT_OFF, 1);
