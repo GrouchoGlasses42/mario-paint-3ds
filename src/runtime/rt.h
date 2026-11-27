@@ -103,6 +103,8 @@ struct Runtime {
   // game thread (instances with hooks)
   void* thread;
   bool vblankSeen;
+  int strokeMode;          // STROKE_*
+  bool strokeConnected;    // mode of the current stroke
   uint32_t yields;     // frames handed to the frontend
 };
 
@@ -135,7 +137,16 @@ void rt_copyState(Runtime* rt, Snes* dst, Snes* src);
 // (x, y) directly, and the mouse reports no motion.
 #define CURSOR_X_ADR 0x04DC
 #define CURSOR_Y_ADR 0x04DE
+#define STROKE_FLAG_ADR 0x09D4  // connected freehand strokes (see rt_setStrokeMode)
 void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool right, uint16_t pad);
+// Freehand strokes. The game has an unused connected-stroke mode (flag $09D4,
+// read at $00:9C2F, never set): each frame it draws a line from the previous
+// cursor position with its own line routine, instead of one brush stamp
+// (which leaves dots when the cursor moves fast). STROKE_ORIGINAL leaves the
+// flag alone (validation, tests).
+enum { STROKE_ORIGINAL = 0, STROKE_CONNECTED, STROKE_DOTTED };
+void rt_setStrokeMode(Runtime* rt, int mode);
+bool rt_strokesEnhanced(void);  // current runtime's mode is not STROKE_ORIGINAL
 
 // Native code helpers (also used by hand ports).
 void rt_frameCheck(void);  // at instruction boundaries: hand the frame to the frontend at vblank

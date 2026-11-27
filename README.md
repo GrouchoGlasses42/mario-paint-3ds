@@ -31,7 +31,7 @@ cmake -S . -B build && cmake --build build -j
 tools/gen/gen.sh "Mario Paint (Japan, USA).sfc"   # optional: generate native code (~40 s)
 cmake -S . -B build && cmake --build build -j     # pick up gen/
 ./build/mp "Mario Paint (Japan, USA).sfc"         # SNES Mouse (captured)
-./build/mp --touch "Mario Paint (Japan, USA).sfc" # stylus emulation: cursor follows the pointer
+./build/mp --touch "Mario Paint (Japan, USA).sfc" # stylus emulation: cursor follows the pointer, connected strokes
 ```
 
 Esc releases the mouse, and Esc again quits. F12 saves a screenshot to `scratch/`.
@@ -95,8 +95,9 @@ Install it with FBI. The ROM and save live in the same SD folder as for the
 3dsx. The icon and banner are original artwork (`tools/make_3ds_art.py`). Like
 the 3dsx, a CIA built with `gen/` is for personal use only.
 
-Controls: stylus = cursor and left button; hold L or R while touching = right
-button; START + SELECT = save and quit. The top screen shows fps and frame time.
+Controls: stylus = cursor and left button, drawing connected strokes; hold L or
+R = dotted strokes (how the original draws when the mouse moves fast); hold the
+D-pad or A/B/X/Y while touching = right button; START + SELECT = save and quit. The top screen shows fps and frame time.
 Each launch writes `sdmc:/3ds/mariopaint/log.txt` (startup steps, then fps
 once per second): include it when reporting a problem.
 

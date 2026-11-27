@@ -47,6 +47,17 @@ emulation side evaluates those lazily when read.
 game's cursor variables ($04DC/$04DE) and touch maps to the left button. The
 bottom screen shows the SNES picture 1:1 at (32, 8).
 
+**Connected strokes.** The original stamps the brush once per frame, so a fast
+stroke leaves dots. The game has an unused connected-stroke mode (flag $09D4,
+read at $00:9C2F, only ever cleared): each frame it draws a line from the
+previous position with the line tool's routine. On the SNES that is too slow
+(about 0.4 frames per stamp; the game falls behind and drops strokes), and each
+stroke also starts with an 8-frame canvas copy to the undo buffer. The runtime
+sets the flag (`rt_setStrokeMode`) and two hand ports (`src/game/draw.c`) run
+the original line routine (for freehand calls only) and the undo copy with
+emulated time stopped (`rt_callFrozen`): the same WRAM result, instantly. On the
+3DS, holding L or R gives the original dotted strokes. Desktop: `--strokes=`.
+
 ## Correctness
 
 - `--validate` (authoritative): each native call is snapshotted, the ROM routine

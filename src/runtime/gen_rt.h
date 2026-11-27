@@ -49,6 +49,8 @@ uint8_t rt_busRead(uint32_t ea);           // I/O and other non-fast-path reads 
 void rt_busWrite(uint32_t ea, uint8_t v);  // I/O and other non-fast-path writes (flushes first)
 int rt_call(uint32_t target);              // after the return address is pushed: run target (generated or interpreted)
 int rt_jump(void);                         // tail jump to c->k:c->pc in the same stack frame
+int rt_callOriginal(uint32_t target);      // like rt_call, but never a hand port (for ports wrapping the original)
+int rt_callFrozen(uint32_t target);        // rt_callOriginal with emulated time stopped (pure WRAM computation only)
 int rt_wai(void);
 int rt_genIndex(uint32_t adr, bool m, bool x);  // -1 if no generated variant
 

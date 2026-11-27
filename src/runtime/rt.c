@@ -71,8 +71,11 @@ void rt_idle(int masterCycles) {
   rt_flush();
 }
 
+int g_timeFrozen;
+
 void rt_flush(void) {
   Snes* s = g_snes;
+  if(g_timeFrozen) g_cyc = 0;  // see rt_callFrozen
   if(g_cyc <= 0) return;
   bool hdma = false;
   for(int i = 0; i < 8; i++) hdma |= s->dma->channel[i].hdmaActive;
@@ -653,8 +656,9 @@ static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
   snapLoad(&sn, rt->scratch);
   uint32_t refInts0 = rt->scratch->cpu->intCount;
   bool returned = runReference(rt, sp0);
-  if(returned && rt->scratch->cpu->intCount != refInts0) {
-    // The ROM routine took an interrupt (it is slower than native code).
+  if(rt->scratch->cpu->intCount != refInts0) {
+    // The ROM routine took an interrupt (it is slower than native code; a
+    // routine run with time stopped can even outlast the budget).
     t.st->unchecked++;
     snapFree(&sn);
     return true;
@@ -708,6 +712,31 @@ int rt_jump(void) {
   return GEN_OK;
 }
 
+// Run the ROM routine at `target` (return address already pushed) as the
+// original code: the generated variant if there is one, else the
+// interpreter, never a hand port (ports use this to wrap the original).
+int rt_callOriginal(uint32_t target) {
+  Cpu* c = g_cpu;
+  c->k = target >> 16;
+  c->pc = target & 0xffff;
+  uint16_t sp = c->sp;
+  int gi = rt_genIndex(target, c->mf, c->xf);
+  if(gi >= 0 && !g_rt->genStats[gi].disabled && g_genFuncs[gi].fn(0) == GEN_OK) return GEN_OK;
+  interpretUntilReturn(sp);  // no variant, or it bailed: finish in the interpreter
+  return GEN_OK;
+}
+
+// The same with emulated time stopped: native code's cycles are discarded and
+// no interrupt or frame handoff happens until it returns. Only for routines
+// that compute in WRAM without waiting on hardware.
+int rt_callFrozen(uint32_t target) {
+  rt_flush();
+  g_timeFrozen++;
+  int st = rt_callOriginal(target);
+  g_timeFrozen--;
+  return st;
+}
+
 int rt_call(uint32_t target) {
   Cpu* c = g_cpu;
   c->k = target >> 16;
@@ -748,6 +777,7 @@ static bool interruptPending(Cpu* c) {
 
 int rt_sync(void) {
   rt_flush();
+  if(g_timeFrozen) return GEN_OK;
   rt_frameCheck();
   if(interruptPending(g_cpu)) return serviceInterrupt();
   return GEN_OK;
@@ -781,7 +811,19 @@ void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool rig
   }
   input_mouseButtons(s->input1, left, right);
   s->input2->currentState = pad;
+  if(rt->strokeMode != STROKE_ORIGINAL) {
+    // A connected stroke needs its start point, set up when the stroke
+    // begins: the mode follows the request between strokes, and mid-stroke
+    // only switches to dots (always safe).
+    bool want = rt->strokeMode == STROKE_CONNECTED;
+    if(!left || !want) rt->strokeConnected = want;
+    s->ram[STROKE_FLAG_ADR] = rt->strokeConnected;
+    s->ram[STROKE_FLAG_ADR + 1] = 0;
+  }
 }
+
+void rt_setStrokeMode(Runtime* rt, int mode) { rt->strokeMode = mode; }
+bool rt_strokesEnhanced(void) { return g_rt && g_rt->strokeMode != STROKE_ORIGINAL; }
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -870,7 +912,13 @@ void rt_selectGen(Runtime* rt, const char* spec, bool enable) {
 void rt_applySettings(Runtime* rt) {
   // Generated code calls other generated routines directly unless they are
   // disabled or each call must be validated individually.
-  for(int i = 0; i < g_numGenFuncs; i++) g_genDirect[i] = !rt->genStats[i].disabled && !rt->validate;
+  // Direct calls between generated routines skip the dispatcher, so not for
+  // routines that have an enabled hand port (ports take precedence).
+  for(int i = 0; i < g_numGenFuncs; i++) {
+    int p = findPort(g_genFuncs[i].adr);
+    bool ported = p >= 0 && !rt->stats[p].disabled;
+    g_genDirect[i] = !rt->genStats[i].disabled && !rt->validate && !ported;
+  }
 }
 
 void rt_printStats(Runtime* rt) {

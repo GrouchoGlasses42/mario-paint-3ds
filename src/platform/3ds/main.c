@@ -9,8 +9,9 @@
 //   rom.sfc (or "Mario Paint (Japan, USA).sfc")  your ROM dump, required
 //   mariopaint.srm                               battery save (created)
 //
-// Controls: stylus = cursor + left button; L or R held while touching = right
-// button; START + SELECT = save and quit.
+// Controls: stylus = cursor + left button (connected strokes); L or R held =
+// dotted strokes (the original's look); D-pad or A/B/X/Y held while touching =
+// right button; START + SELECT = save and quit.
 #include <3ds.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -227,7 +228,7 @@ int main(int argc, char** argv) {
   logf_("render %s\n", renderWhere);
   clearBottom();
   printf("Generated routines: %d\nRendering: %s\n", g_numGenFuncs, renderWhere);
-  printf("Stylus: cursor + left button\nL/R + stylus: right button\nSTART+SELECT: save and quit\n\n");
+  printf("Stylus: draw (connected strokes)\nHold L/R: dotted strokes\nHold D-pad/ABXY + stylus: right button\nSTART+SELECT: save and quit\n\n");
 
   prof_ticks = ticks;
   u64 lastReport = svcGetSystemTick();
@@ -254,7 +255,9 @@ int main(int argc, char** argv) {
       cx = tp.px - OFS_X;
       cy = tp.py - OFS_Y;
     }
-    bool right = touching && (held & (KEY_L | KEY_R));
+    const u32 rightKeys = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B | KEY_X | KEY_Y;
+    bool right = touching && (held & rightKeys);
+    rt_setStrokeMode(rt, (held & (KEY_L | KEY_R)) ? STROKE_DOTTED : STROKE_CONNECTED);
     // Place the cursor only while the stylus is down; otherwise the game keeps
     // control of it (some screens move or reuse the cursor variables).
     rt_setInput(rt, touching ? cx : 0, touching ? cy : 0, touching, touching && !right, right, 0);
@@ -297,7 +300,7 @@ int main(int argc, char** argv) {
     if(now - lastReport >= SYSCLOCK_ARM11) {
       double secs = (double) (now - lastReport) / SYSCLOCK_ARM11;
       double ms = (double) busyTicks / frames * 1000.0 / SYSCLOCK_ARM11;
-      printf("\x1b[12;0H%5.1f game fps, %5.1f drawn, %5.1f ms/frame   \n", frames / secs, drawn / secs, ms);
+      printf("\x1b[14;0H%5.1f game fps, %5.1f drawn, %5.1f ms/frame   \n", frames / secs, drawn / secs, ms);
       double toMs = 1000.0 / SYSCLOCK_ARM11 / frames;
       uint32_t rDrawn = 0, rSkipped = 0;
       if(render) render_stats(render, &rDrawn, &rSkipped);

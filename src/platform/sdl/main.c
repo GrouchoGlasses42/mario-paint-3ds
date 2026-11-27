@@ -16,6 +16,8 @@
 //   --record=FILE      record input        --replay=FILE  replay input
 //   --trace=FILE       record an execution trace (merged into FILE) for tools/gen
 //   --script=FILE      scripted input (see src/runtime/script.h); ends the run when done
+//   --strokes=MODE     freehand strokes: connected, dotted (the original's look) or
+//                      original (game untouched; default except with --touch)
 // Headless
 //   --headless         no window/audio, run as fast as possible
 //   --frames=N         stop after N frames (default: end of replay, or forever)
@@ -57,6 +59,7 @@ typedef struct Options {
   const char* record;
   const char* replay;
   const char* script;
+  const char* strokes;
   const char* trace;
   const char* out;
   const char* sram;
@@ -112,6 +115,7 @@ static void parseArgs(int argc, char** argv, Options* o) {
     else if((v = OPT("--record"))) o->record = v;
     else if((v = OPT("--replay"))) o->replay = v;
     else if((v = OPT("--script"))) o->script = v;
+    else if((v = OPT("--strokes"))) o->strokes = v;
     else if((v = OPT("--trace"))) o->trace = v;
     else if((v = OPT("--out"))) o->out = v;
     else if((v = OPT("--sram"))) o->sram = v;
@@ -261,6 +265,9 @@ int main(int argc, char** argv) {
   if(o.genOnly) { rt_selectGen(main_, "all", false); rt_selectGen(main_, o.genOnly, true); }
   if(o.genDisable) rt_selectGen(main_, o.genDisable, false);
   rt_applySettings(main_);
+  const char* strokes = o.strokes ? o.strokes : o.touch ? "connected" : "original";
+  rt_setStrokeMode(main_, !strcmp(strokes, "connected") ? STROKE_CONNECTED
+                          : !strcmp(strokes, "dotted") ? STROKE_DOTTED : STROKE_ORIGINAL);
   if(o.renderThread) {
     if(!o.headless) { fprintf(stderr, "--render-thread needs --headless\n"); return 1; }
     render_noSkip = true;
