@@ -48,14 +48,14 @@ game's cursor variables ($04DC/$04DE) and touch maps to the left button. The
 bottom screen shows the SNES picture 1:1 at (32, 8).
 
 **3DS interface** (`src/platform/ui.c`, platform independent; desktop `--ui`).
-Bottom screen: side-strip buttons (UNDO, ERASE/DRAW, SIZE, LINES/DOTS, PICK,
-PREV, ZOOM, R-BTN) that inject clicks on the game's own icons, so they act
-exactly like the originals. Game state used: $00AA screen (0 canvas, 1 shapes
-bar), $04D0 tool (0-2 pencil/brushes, 3 Mario, 4 spray, 5 fill, 6 stamp, 7
-eraser, 8 shapes), $04D1 colour index, $1992 eraser. Buttons act only when the
-game's tool bar / colour bar are on screen (checked from the picture: some
-tools replace the colour bar, where a "colour" click would pick something
-else). Top screen: magnified view around the cursor and a status panel.
+Bottom screen: the picture at 1:1 and a SAVE PHOTO button (the JPEG encoder in
+`src/platform/jpeg.c` writes `DCIM/100NIN03/HNI_####.JPG` with Exif
+Make/Model, encoded on a low-priority thread). Top screen: magnified view
+around the cursor and a panel (tool, colours, stroke style, status). Game
+state used: $00AA screen (0 canvas, 1 shapes bar), $04D0 tool (0-2
+pencil/brushes, 3 Mario, 4 spray, 5 fill, 6 stamp, 7 eraser, 8 shapes), $04D1
+colour index, $1992 eraser. (An earlier version had more side buttons that
+clicked the game's icons; removed at the user's request.)
 
 **Connected strokes.** The original stamps the brush once per frame, so a fast
 stroke leaves dots. The game has an unused connected-stroke mode (flag $09D4,

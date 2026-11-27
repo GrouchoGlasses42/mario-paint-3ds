@@ -25,6 +25,7 @@
 #include "prof.h"
 #include "render.h"
 #include "ui.h"
+#include "photo.h"
 
 #define DIR_PATH "sdmc:/3ds/mariopaint"
 #define SRAM_PATH DIR_PATH "/mariopaint.srm"
@@ -193,6 +194,45 @@ static void saveBmp(const char* path, const u16* fb, int w) {
 }
 
 // ---------------------------------------------------------------------------
+// SAVE PHOTO: the JPEG is encoded on a low-priority thread (it uses the main
+// core's idle time between frames), so the game keeps running.
+
+static struct {
+  volatile int state;  // 0 idle, 1 saving, 2 saved, 3 failed
+  uint16_t frame[256 * 240];
+  char name[32];
+} saveJob;
+
+static void saveThread(void* arg) {
+  (void) arg;
+  bool ok = photo_save("sdmc:", saveJob.frame, saveJob.name, sizeof(saveJob.name));
+  __atomic_store_n(&saveJob.state, ok ? 2 : 3, __ATOMIC_SEQ_CST);
+}
+
+static void requestSave(void* ctx, const uint16_t* frame) {
+  Ui* ui = ctx;
+  if(saveJob.state != 0) return;
+  memcpy(saveJob.frame, frame, sizeof(saveJob.frame));
+  saveJob.state = 1;
+  ui->saving = true;
+  s32 prio = 0x30;
+  svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+  if(!threadCreate(saveThread, NULL, 64 * 1024, prio + 8 > 0x3F ? 0x3F : prio + 8, -2, true)) saveJob.state = 3;
+}
+
+static void pollSave(Ui* ui) {
+  int st = __atomic_load_n(&saveJob.state, __ATOMIC_SEQ_CST);
+  if(st < 2) return;
+  char msg[48];
+  if(st == 2) snprintf(msg, sizeof(msg), "SAVED %s", saveJob.name);
+  else snprintf(msg, sizeof(msg), "SAVE FAILED");
+  logf_("%s\n", msg);
+  ui_message(ui, msg, 240);
+  ui->saving = false;
+  saveJob.state = 0;
+}
+
+// ---------------------------------------------------------------------------
 // Battery save
 
 static uint32_t sramHash(Snes* s) {
@@ -261,6 +301,8 @@ int main(int argc, char** argv) {
   logf_("generated routines %d\n", g_numGenFuncs);
   Ui ui;
   ui_init(&ui);
+  ui.save = requestSave;
+  ui.saveCtx = &ui;
   const uint16_t* cur = NULL;  // newest picture (render thread layout), for the interface
   char status[48];
   snprintf(status, sizeof(status), audioOk ? "STARTING" : "NO SOUND: NEED DSPFIRM.CDC");
@@ -293,6 +335,7 @@ int main(int argc, char** argv) {
     unsigned keys = ((held & (KEY_L | KEY_R)) ? UI_KEY_DOTTED : 0) | ((held & rightKeys) ? UI_KEY_RIGHT : 0);
     // side buttons, or the game (the cursor is placed only while the stylus
     // is down; otherwise the game keeps control of it)
+    pollSave(&ui);
     ui_frame(&ui, rt, touching, tp.px, tp.py, keys, cur);
 
     u64 t0 = svcGetSystemTick();
@@ -323,6 +366,7 @@ int main(int argc, char** argv) {
     if(top) ui_drawTop(&ui, rt, (uint16_t*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), cur, status);
     if(show || top) gfxFlushBuffers();
     if(show) gfxScreenSwapBuffers(GFX_BOTTOM, false);
+    if(debugShots && tick == 1500 && cur) requestSave(&ui, cur);  // exercise SAVE PHOTO once
     if(debugShots && top && tick % 600 == 0) {
       char path[64];
       snprintf(path, sizeof(path), DIR_PATH "/shot%u_top.bmp", tick / 600);
@@ -364,6 +408,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  while(__atomic_load_n(&saveJob.state, __ATOMIC_SEQ_CST) == 1) svcSleepThread(10000000);  // let a save finish
   logf_("exit\n");
   render_stop(render);
   saveSram(rt->snes);

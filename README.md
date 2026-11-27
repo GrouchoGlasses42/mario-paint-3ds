@@ -45,7 +45,7 @@ Esc releases the mouse, and Esc again quits. F12 saves a screenshot to `scratch/
 | `mp --ppu=2 rom` | renders every line with both the fast and the reference PPU renderer and compares them |
 | `mp --cycles-check rom` | compares bulk cycle stepping against per-cycle stepping (bit-exact) |
 | `mp --headless --render-thread rom` | draws on a render thread replaying the PPU log, as on the 3DS (screenshots compare equal with `tools/pngdiff.py`) |
-| `mp --headless --ui --script=F rom` | runs the 3DS interface (side buttons via `uitap X Y`); screenshots show both 3DS screens |
+| `mp --headless --ui --script=F rom` | runs the 3DS interface (SAVE via `uitap 304 120`, L/R via `hold l`); screenshots show both 3DS screens, photos go to `<out>/DCIM` |
 | `mp --headless --audio-hash rom` | prints a hash of the sound output, to check that APU/DSP changes are bit-exact |
 | `mp --reference rom` | ROM only, no native code |
 | `--gen-disable=ADDR,..` / `--gen-only=..` / `--disable=..` / `--only=..` | choose which generated routines or hand ports run natively |
@@ -100,19 +100,15 @@ Controls: stylus = cursor and left button, drawing connected strokes; hold L or
 R = dotted strokes (how the original draws when the mouse moves fast); hold the
 D-pad or A/B/X/Y while touching = right button; START + SELECT = save and quit.
 
-The bottom screen keeps the picture at 1:1 and uses the side strips for
-buttons (they click the game's own icons):
-
-| Left | | Right | |
-|---|---|---|---|
-| UNDO | undo (the dog) | PICK | then tap the canvas: take that colour |
-| ERASE / DRAW | eraser, or back to the last tool | PREV | previous colour |
-| SIZE | pencil, medium, large brush | ZOOM | top-screen magnification 3x/4x/6x |
-| LINES / DOTS | stroke style (L/R inverts it) | R-BTN | next touch is a right click |
+The bottom screen keeps the picture at 1:1. The SAVE PHOTO button in the right
+strip saves the picture as a photo (`sdmc:/DCIM/100NIN03/HNI_####.JPG`, 640x480
+with the picture at 2x), for the 3DS Camera app's album. The rest of the side
+strips belongs to the game, so the canvas edges are easy to reach.
 
 The top screen shows a magnified view around the cursor, the current tool and
-colours, and fps. With `sdmc:/3ds/mariopaint/debug-shots` present, both screens
-are saved as BMP files every 10 seconds. The top screen shows fps and frame time.
+colours, stroke style (it turns yellow while L/R is held) and fps. With
+`sdmc:/3ds/mariopaint/debug-shots` present, both screens are saved as BMP files
+every 10 seconds and one photo is saved automatically (emulator testing). The top screen shows fps and frame time.
 Each launch writes `sdmc:/3ds/mariopaint/log.txt` (startup steps, then fps
 once per second): include it when reporting a problem.
 

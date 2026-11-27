@@ -11,7 +11,7 @@
 #define CURSOR_Y 0x04DE
 #define MOVE_TIMEOUT 600
 
-enum { CMD_TOUCH, CMD_UITOUCH, CMD_STROKE, CMD_WAIT, CMD_UNTIL, CMD_MOVE, CMD_MOVESPRITE, CMD_PRESS, CMD_RELEASE, CMD_RPRESS, CMD_RRELEASE, CMD_PAD, CMD_SHOT, CMD_LOG };
+enum { CMD_TOUCH, CMD_UITOUCH, CMD_STROKE, CMD_WAIT, CMD_UNTIL, CMD_MOVE, CMD_MOVESPRITE, CMD_PRESS, CMD_RELEASE, CMD_RPRESS, CMD_RRELEASE, CMD_PAD, CMD_HOLD, CMD_SHOT, CMD_LOG };
 
 typedef struct Cmd {
   int op;
@@ -33,6 +33,7 @@ struct Script {
   uint32_t frame;
   bool absolute;     // touch mode: cursor placed directly
   bool uiRaw;        // ax/ay are 3DS bottom-screen coordinates (uitap)
+  uint16_t held;     // port-2 buttons held until changed (hold)
   int ax, ay;        // absolute cursor position
 };
 
@@ -134,6 +135,7 @@ Script* script_load(const char* path) {
       sscanf(rest, "%95s %d", names, &n);
       c.op = CMD_PAD; c.a = parsePad(names); c.b = n; add(s, c);
     }
+    else if(!strcmp(op, "hold")) { c.op = CMD_HOLD; c.a = parsePad(rest); add(s, c); }
     else if(!strcmp(op, "shot")) { c.op = CMD_SHOT; snprintf(c.text, sizeof(c.text), "%s", rest); add(s, c); }
     else if(!strcmp(op, "log")) { c.op = CMD_LOG; snprintf(c.text, sizeof(c.text), "%s", rest); add(s, c); }
     else { fprintf(stderr, "%s:%d: unknown command '%s'\n", path, ln, op); fclose(f); script_free(s); return NULL; }
@@ -201,6 +203,10 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
       case CMD_UNTIL:
         if((int) s->frame >= c->a) { s->pc++; continue; }
         break;
+      case CMD_HOLD:
+        s->held = c->a;
+        s->pc++;
+        continue;
       case CMD_PAD:
         if(s->timer >= c->b) { s->timer = 0; s->pad = 0; s->pc++; continue; }
         s->pad = c->a;
@@ -242,7 +248,7 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
     break;
   }
   out->buttons = s->buttons;
-  out->pad = s->pad;
+  out->pad = s->pad | s->held;
   if(s->absolute) {
     out->dx = s->ax;
     out->dy = s->ay;

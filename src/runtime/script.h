@@ -17,6 +17,8 @@
 //   uitap X Y         tap at 3DS bottom-screen coordinates (desktop --ui: side buttons)
 //   stroke X1 Y1 X2 Y2 N   touch at P1, press, move to P2 over N frames, release
 //   pad BUTTONS N     hold port-2 joypad buttons (e.g. "start", "a+b") N frames
+//   hold BUTTONS      keep buttons held while other commands run ("hold none" releases;
+//                     desktop --ui: l/r = the 3DS L/R keys)
 //   shot NAME         save a screenshot (handled by the frontend)
 //   log TEXT          print TEXT with the frame number and cursor position
 #ifndef SCRIPT_H

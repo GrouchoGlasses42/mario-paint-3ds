@@ -43,6 +43,7 @@
 #include "png.h"
 #include "render.h"
 #include "ui.h"
+#include "photo.h"
 #include "script.h"
 #include "trace.h"
 #include "ppu.h"
@@ -204,6 +205,17 @@ static uint64_t audioHashVal = 14695981039346656037ull;  // --audio-hash
 
 static Runtime* g_uiRt;
 
+// --ui SAVE: the photo goes to <out>/DCIM/100NIN03
+static void uiSave(void* ctx, const uint16_t* frame) {
+  const Options* o = ctx;
+  char name[32], msg[48];
+  mkdir(o->out, 0755);
+  bool ok = photo_save(o->out, frame, name, sizeof(name));
+  snprintf(msg, sizeof(msg), ok ? "SAVED %s" : "SAVE FAILED", name);
+  printf("[ui] %s\n", msg);
+  ui_message(&g_ui, msg, 180);
+}
+
 static void screenshot(const Options* o, Snes* s, const char* tag, uint32_t frame) {
   if(o->ui) { uiScreenshot(o, g_uiRt, tag, frame); return; }
   static uint8_t px[512 * 480 * 4];
@@ -316,6 +328,8 @@ int main(int argc, char** argv) {
   if(o.ui) {
     if(!o.headless) { fprintf(stderr, "--ui needs --headless\n"); return 1; }
     ui_init(&g_ui);
+    g_ui.save = uiSave;
+    g_ui.saveCtx = &o;
     g_uiRt = main_;
   }
   const char* strokes = o.strokes ? o.strokes : o.touch ? "connected" : "original";
@@ -457,7 +471,8 @@ int main(int argc, char** argv) {
       bool raw = fr.buttons & MOVIE_UIRAW;
       bool touching = (fr.buttons & MOVIE_ABSOLUTE) && (fr.buttons & 1);
       int x = raw ? fr.dx : fr.dx + UI_GAME_X, y = raw ? fr.dy : fr.dy + UI_GAME_Y;
-      ui_frame(&g_ui, main_, touching, x, y, 0, g_uiFrame);
+      unsigned keys = (fr.pad & 0xc00) ? UI_KEY_DOTTED : 0;  // script "hold l": the 3DS L/R keys
+      ui_frame(&g_ui, main_, touching, x, y, keys, g_uiFrame);
     } else {
       applyInput(main_, &fr);
     }
