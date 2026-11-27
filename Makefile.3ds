@@ -18,6 +18,7 @@ LOCAL      := res/3ds/local
 ICON_PNG   := $(firstword $(wildcard $(LOCAL)/icon.png) $(RES)/icon.png)
 BANNER_PNG := $(firstword $(wildcard $(LOCAL)/banner.png) $(RES)/banner.png)
 BANNER_WAV := $(firstword $(wildcard $(LOCAL)/banner.wav) $(RES)/banner.wav)
+BOOTLOGO   := $(wildcard $(LOCAL)/bootlogo.bin)
 APP_TITLE  := Mario Paint
 APP_DESC   := Native port - needs your own ROM
 APP_AUTHOR := homebrew
@@ -82,9 +83,9 @@ $(BUILD)/icon.icn: $(ICON_PNG)
 	@mkdir -p $(BUILD)
 	@$(BANNERTOOL) makesmdh -s "$(APP_TITLE)" -l "$(APP_DESC)" -p "$(APP_AUTHOR)" -i $< -o $@
 
-$(TARGET).cia: $(BUILD)/$(TARGET).elf $(BUILD)/banner.bnr $(BUILD)/icon.icn $(RES)/app.rsf
+$(TARGET).cia: $(BUILD)/$(TARGET).elf $(BUILD)/banner.bnr $(BUILD)/icon.icn $(RES)/app.rsf $(BOOTLOGO)
 	@$(MAKEROM) -f cia -o $@ -target t -exefslogo -elf $(BUILD)/$(TARGET).elf -rsf $(RES)/app.rsf \
-	  -icon $(BUILD)/icon.icn -banner $(BUILD)/banner.bnr
+	  -icon $(BUILD)/icon.icn -banner $(BUILD)/banner.bnr $(if $(BOOTLOGO),-logo $(BOOTLOGO))
 	@echo built $@
 
 clean:

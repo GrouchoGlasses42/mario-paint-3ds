@@ -85,8 +85,11 @@ files contain code and art made from your ROM: keep them for yourself.
 image from Logopedia) as
 `res/3ds/local/logo.png` (or `.webp`, converted with sips on macOS) before
 building, and the banner uses it, with the
-Japanese characters removed (`tools/make_banner.py`). That folder is
-gitignored. Without it the banner is the original artwork in `res/3ds`.
+Japanese characters removed (`tools/make_banner.py`), and so does the CIA's
+boot splash: white letters over the blue waves instead of the word "homebrew"
+(`tools/make_bootlogo.py`, from makerom's own splash). That folder is
+gitignored. Without it the banner is the original artwork in `res/3ds` and the
+splash says "homebrew".
 
 On the SD card: your ROM at `sdmc:/3ds/mariopaint/rom.sfc`, and
 `sdmc:/3ds/dspfirm.cdc` for sound (dump it once with the DSP1 homebrew). The

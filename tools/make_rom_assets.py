@@ -8,6 +8,7 @@
   banner.wav  the opening of the title music (2.9 s, faded out)
   banner.png  only if res/3ds/local/logo.png (or .webp/.jpg, converted with
               sips on macOS) exists (see make_banner.py)
+  bootlogo.bin  the CIA boot splash with that logo (see make_bootlogo.py)
 
 Makefile.3ds uses these when present, else the original art in res/3ds.
 
@@ -144,8 +145,13 @@ def main():
                 subprocess.run(['sips', '-s', 'format', 'png', other, '--out', logo], check=True, capture_output=True)
                 break
     if os.path.exists(logo):
-        subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'make_banner.py'), logo,
-                        os.path.join(OUT, 'banner.png')], check=True)
+        banner = os.path.join(OUT, 'banner.png')
+        subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'make_banner.py'), logo, banner], check=True)
+        # the CIA's boot splash: the same logo instead of "homebrew" (needs makerom's source in .tools)
+        r = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'make_bootlogo.py'), banner,
+                            os.path.join(OUT, 'bootlogo.bin')])
+        if r.returncode:
+            print('(no boot logo: the CIA keeps the homebrew splash)')
 
 
 if __name__ == '__main__':
