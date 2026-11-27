@@ -36,6 +36,7 @@ Snes* snes_init(void) {
   snes->input1 = input_init(snes);
   snes->input2 = input_init(snes);
   snes->palTiming = false;
+  snes->fastCycles = true;
   return snes;
 }
 
@@ -131,8 +132,36 @@ void snes_runCycles(Snes* snes, int cycles) {
     // if we go past 536, add 40 cycles for dram refersh
     cycles += 40;
   }
-  for(int i = 0; i < cycles; i += 2) {
-    snes_runCycle(snes);
+  if(!snes->fastCycles) {
+    for(int i = 0; i < cycles; i += 2) {
+      snes_runCycle(snes);
+    }
+    return;
+  }
+  // Fast path: with no H/V IRQ enabled, nothing happens between the event
+  // positions handled in snes_runCycle (hPos 0, 16, 512, 1104 and the line
+  // end), so advance the counters in bulk. The APU accumulator gets the same
+  // sequence of additions, keeping results bit-identical to the slow path.
+  const double apuStep = (snes->palTiming ? apuCyclesPerMasterPal : apuCyclesPerMaster) * 2.0;
+  int i = 0;
+  while(i < cycles) {
+    int h = snes->hPos;
+    if(snes->hIrqEnabled || snes->vIrqEnabled || h == 0 || h == 16 || h == 512 || h == 1104 || h >= 1358) {
+      snes_runCycle(snes);
+      i += 2;
+      continue;
+    }
+    int next = h < 16 ? 16 : h < 512 ? 512 : h < 1104 ? 1104 : 1358;
+    int n = next - h;
+    int left = cycles - i;
+    left = (left + 1) & ~1;  // the slow loop runs ceil(cycles / 2) steps
+    if(n > left) n = left;
+    for(int k = 0; k < n; k += 2) snes->apuCatchupCycles += apuStep;
+    snes->cycles += n;
+    snes->autoJoyTimer = snes->autoJoyTimer > n ? snes->autoJoyTimer - n : 0;
+    snes->hPos += n;
+    snes->irqCondition = false;
+    i += n;
   }
 }
 

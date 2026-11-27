@@ -1,0 +1,62 @@
+# Nintendo 3DS build (devkitARM + libctru).
+#   make -f Makefile.3ds            -> mariopaint.3dsx
+# Generated code in gen/ (from your ROM, see tools/gen) is linked in when
+# present; without it the game runs on the interpreter + hand ports. A build
+# containing gen/ is derived from your ROM: keep it for personal use.
+DEVKITPRO ?= /opt/devkitpro
+DEVKITARM ?= $(DEVKITPRO)/devkitARM
+PREFIX    := $(DEVKITARM)/bin/arm-none-eabi-
+CC        := $(PREFIX)gcc
+TOOLS     := $(DEVKITPRO)/tools/bin
+
+TARGET := mariopaint
+BUILD  := build3ds
+ARCH   := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+CFLAGS := -O2 -g -std=gnu11 -mword-relocations -ffunction-sections $(ARCH) -D__3DS__ \
+          -I$(DEVKITPRO)/libctru/include -Isrc/snes -Isrc/runtime -Isrc/game
+LDFLAGS := -specs=3dsx.specs -g $(ARCH) -L$(DEVKITPRO)/libctru/lib -Wl,-Map,$(BUILD)/$(TARGET).map
+LIBS    := -lctru -lm
+
+SRC := $(wildcard src/snes/*.c) src/runtime/rt.c $(wildcard src/game/*.c) src/platform/3ds/main.c
+ifneq ($(wildcard gen/gen_table.c),)
+  SRC += $(wildcard gen/*.c)
+else
+  SRC += src/runtime/gen_empty.c
+endif
+OBJ := $(patsubst %.c,$(BUILD)/%.o,$(SRC))
+
+all: $(TARGET).3dsx
+
+$(BUILD)/src/snes/%.o: src/snes/%.c
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CC) $(CFLAGS) -w -MMD -c $< -o $@
+
+$(BUILD)/gen/%.o: gen/%.c
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CC) $(CFLAGS) -w -MMD -c $< -o $@
+
+$(BUILD)/%.o: %.c
+	@mkdir -p $(dir $@)
+	@echo $<
+	@$(CC) $(CFLAGS) -Wall -Wno-unused-parameter -MMD -c $< -o $@
+
+$(BUILD)/$(TARGET).elf: $(OBJ)
+	@echo linking $@
+	@$(CC) $(LDFLAGS) $^ $(LIBS) -o $@
+
+$(BUILD)/$(TARGET).smdh:
+	@mkdir -p $(BUILD)
+	@$(TOOLS)/smdhtool --create "Mario Paint native port" "WIP native port - needs your own ROM" "homebrew" \
+	  $(DEVKITPRO)/libctru/default_icon.png $@
+
+$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh
+	@$(TOOLS)/3dsxtool $< $@ --smdh=$(BUILD)/$(TARGET).smdh
+	@echo built $@
+
+clean:
+	rm -rf $(BUILD) $(TARGET).3dsx
+
+-include $(OBJ:.o=.d)
+.PHONY: all clean

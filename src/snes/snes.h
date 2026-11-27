@@ -59,6 +59,8 @@ struct Snes {
   // misc
   bool fastMem;
   uint8_t openBus;
+  // emulator option: advance idle cycles in bulk (bit-identical results)
+  bool fastCycles;
 };
 
 Snes* snes_init(void);

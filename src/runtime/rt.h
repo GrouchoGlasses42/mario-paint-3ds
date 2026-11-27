@@ -80,7 +80,7 @@ extern const int g_numPorts;
 // Runtime instance: a Snes plus its hook table, validation state and (for
 // instances that run native code) the game thread.
 typedef struct PortStats {
-  uint32_t calls, validated, failed, unchecked;
+  unsigned calls, validated, failed, unchecked;
   bool disabled;
 } PortStats;
 
@@ -94,7 +94,9 @@ struct Runtime {
   bool validate;       // check native calls against the ROM routine
   bool validateAll;    // every call (default: first 64 per routine, then 1 in 16)
   int maxReports;      // detailed mismatch reports per routine
-  Snes* scratch;       // validation scratch instance
+  Snes* scratch;       // validation scratch instance (created on first use)
+  const uint8_t* rom;  // kept for creating the scratch instance
+  int romSize;
   int validateDepth;
   // game thread (instances with hooks)
   void* thread;
@@ -105,7 +107,8 @@ struct Runtime {
 // The instance native code is currently running on.
 extern Runtime* g_rt;
 
-// Create an instance from a ROM image. `hooks` = false gives a pure-ROM reference.
+// Create an instance from a ROM image (kept by reference; must outlive the
+// instance). `hooks` = false gives a pure-ROM reference.
 Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks);
 void rt_destroy(Runtime* rt);
 // Enable or disable hand ports by address list ("01D9E1,00815B"); "all" / "none".
@@ -125,6 +128,12 @@ int rt_compare(Snes* a, Snes* b, int maxDiffs, const char* label);
 
 // Copy the full state of `src` into `dst` (same ROM).
 void rt_copyState(Runtime* rt, Snes* dst, Snes* src);
+
+// Input at a frame boundary. Absolute mode (touch): the cursor is placed at
+// (x, y) directly, and the mouse reports no motion.
+#define CURSOR_X_ADR 0x04DC
+#define CURSOR_Y_ADR 0x04DE
+void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool right, uint16_t pad);
 
 // Native code helpers (also used by hand ports).
 void rt_frameCheck(void);  // at instruction boundaries: hand the frame to the frontend at vblank

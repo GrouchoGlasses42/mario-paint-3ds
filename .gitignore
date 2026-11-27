@@ -23,3 +23,5 @@
 # Generated from the ROM (tools/gen)
 /gen/
 __pycache__/
+/build3ds/
+/build-prof/

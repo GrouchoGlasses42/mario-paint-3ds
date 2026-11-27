@@ -261,16 +261,217 @@ void ppu_handleFrameStart(Ppu* ppu) {
   ppu->evenFrame = !ppu->evenFrame;
 }
 
+int ppu_fastMode = 1; // 0 = per-pixel reference renderer, 1 = scanline renderer, 2 = both, compared
+uint64_t ppu_checkedLines, ppu_mismatchedLines;
+static bool ppu_runLineFast(Ppu* ppu, int line);
+
 void ppu_runLine(Ppu* ppu, int line) {
   // called for lines 1-224/239
   // evaluate sprites
   memset(ppu->objPixelBuffer, 0, sizeof(ppu->objPixelBuffer));
   if(!ppu->forcedBlank) ppu_evaluateSprites(ppu, line - 1);
   // actual line
+  if(ppu_fastMode && ppu_runLineFast(ppu, line)) {
+    if(ppu_fastMode != 2) return;
+    // check against the per-pixel renderer
+    static uint8_t fastRow[2048];
+    int row = (line - 1) + (ppu->evenFrame ? 0 : 239);
+    memcpy(fastRow, &ppu->pixelBuffer[row * 2048], 2048);
+    for(int x = 0; x < 256; x++) ppu_handlePixel(ppu, x, line);
+    ppu_checkedLines++;
+    if(memcmp(fastRow, &ppu->pixelBuffer[row * 2048], 2048)) {
+      if(ppu_mismatchedLines++ < 8) {
+        int x = 0;
+        while(x < 512 && !memcmp(fastRow + x * 4, &ppu->pixelBuffer[row * 2048 + x * 4], 4)) x++;
+        fprintf(stderr, "ppu check: line %d mode %d differs from x=%d (fast %02X%02X%02X ref %02X%02X%02X)\n",
+                line, ppu->mode, x / 2, fastRow[x * 4 + 2], fastRow[x * 4 + 1], fastRow[x * 4],
+                ppu->pixelBuffer[row * 2048 + x * 4 + 2], ppu->pixelBuffer[row * 2048 + x * 4 + 1],
+                ppu->pixelBuffer[row * 2048 + x * 4]);
+      }
+    }
+    return;
+  }
   if(ppu->mode == 7) ppu_calculateMode7Starts(ppu, line);
   for(int x = 0; x < 256; x++) {
     ppu_handlePixel(ppu, x, line);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Scanline renderer for modes 0 and 1 (no hires, no offset-per-tile, no
+// mode 7). Produces exactly the same pixels as ppu_handlePixel, but decodes
+// each BG tile row once per line instead of once per pixel. Returns false for
+// configurations it does not handle (the caller then uses the per-pixel path).
+
+static void ppu_renderBgLine(Ppu* ppu, int layer, int y, int bitDepth, int palAdd, uint8_t* pix, uint8_t* pri) {
+  BgLayer* bg = &ppu->bgLayer[layer];
+  int ly = y;
+  bool mosaic = bg->mosaicEnabled && ppu->mosaicSize > 1;
+  if(mosaic) ly -= (ly - ppu->mosaicStartLine) % ppu->mosaicSize;
+  ly = (ly + bg->vScroll) & 0x3ff;
+  bool big = bg->bigTiles;
+  int tileBits = big ? 4 : 3;
+  int highBit = big ? 0x200 : 0x100;
+  uint16_t rowBase = bg->tilemapAdr + (((ly >> tileBits) & 0x1f) << 5);
+  if((ly & highBit) && bg->tilemapHigher) rowBase += bg->tilemapWider ? 0x800 : 0x400;
+  int paletteSize = bitDepth == 4 ? 16 : 4;
+  uint8_t tmp[256 + 8];
+  uint8_t tmpPri[256 + 8];
+  int x = 0;
+  while(x < 256) {
+    int lx = (x + bg->hScroll) & 0x3ff;
+    uint16_t adr = rowBase + ((lx >> tileBits) & 0x1f);
+    if((lx & highBit) && bg->tilemapWider) adr += 0x400;
+    uint16_t tile = ppu->vram[adr & 0x7fff];
+    bool prio = tile & 0x2000;
+    int paletteNum = ((tile & 0x1c00) >> 10) + palAdd;
+    int row = (tile & 0x8000) ? 7 - (ly & 7) : (ly & 7);
+    int tileNum = tile & 0x3ff;
+    if(big) {
+      if(((bool) (lx & 8)) ^ ((bool) (tile & 0x4000))) tileNum += 1;
+      if(((bool) (ly & 8)) ^ ((bool) (tile & 0x8000))) tileNum += 0x10;
+    }
+    uint16_t base = bg->tileAdr + ((tileNum & 0x3ff) * 4 * bitDepth) + row;
+    uint16_t p1 = ppu->vram[base & 0x7fff];
+    uint16_t p2 = bitDepth > 2 ? ppu->vram[(base + 8) & 0x7fff] : 0;
+    int start = lx & 7;
+    for(int px = start; px < 8 && x < 256; px++, x++) {
+      int col = (tile & 0x4000) ? px : 7 - px;
+      int v = ((p1 >> col) & 1) | (((p1 >> (8 + col)) & 1) << 1);
+      if(bitDepth > 2) v |= (((p2 >> col) & 1) << 2) | (((p2 >> (8 + col)) & 1) << 3);
+      tmp[x] = v == 0 ? 0 : paletteSize * paletteNum + v;
+      tmpPri[x] = prio;
+    }
+  }
+  if(mosaic) {
+    for(int i = 0; i < 256; i++) {
+      int s = i - i % ppu->mosaicSize;
+      pix[i] = tmp[s];
+      pri[i] = tmpPri[s];
+    }
+  } else {
+    memcpy(pix, tmp, 256);
+    memcpy(pri, tmpPri, 256);
+  }
+}
+
+typedef struct FastLine {
+  uint8_t pix[4][256];
+  uint8_t pri[4][256];
+  bool win[6][256];
+} FastLine;
+
+// Compose one screen (main or sub) for the whole line: walk the layer order
+// from lowest to highest priority, so each pixel ends up with the first hit in
+// the order ppu_getPixel checks them.
+static void ppu_composeLine(Ppu* ppu, FastLine* fl, int actMode, bool sub, uint8_t* outPix, uint8_t* outLayer) {
+  memset(outPix, 0, 256);
+  memset(outLayer, 5, 256);
+  for(int i = layerCountPerMode[actMode] - 1; i >= 0; i--) {
+    int l = layersPerMode[actMode][i];
+    int prio = prioritysPerMode[actMode][i];
+    bool enabled = sub ? ppu->layer[l].subScreenEnabled : ppu->layer[l].mainScreenEnabled;
+    if(!enabled) continue;
+    bool windowed = sub ? ppu->layer[l].subScreenWindowed : ppu->layer[l].mainScreenWindowed;
+    const bool* win = windowed ? fl->win[l] : NULL;
+    const uint8_t* pix = l < 4 ? fl->pix[l] : ppu->objPixelBuffer;
+    const uint8_t* pri = l < 4 ? fl->pri[l] : ppu->objPriorityBuffer;
+    for(int x = 0; x < 256; x++) {
+      if(pix[x] && pri[x] == prio && !(win && win[x])) {
+        outPix[x] = pix[x];
+        outLayer[x] = l;
+      }
+    }
+  }
+}
+
+static bool ppu_runLineFast(Ppu* ppu, int y) {
+  if(ppu->mode > 1 || ppu->pseudoHires) return false;
+  int row = (y - 1) + (ppu->evenFrame ? 0 : 239);
+  uint8_t* out = &ppu->pixelBuffer[row * 2048];
+  // brightness lookup: 5-bit channel -> output byte
+  uint8_t lut[32];
+  for(int i = 0; i < 32; i++) lut[i] = ((i << 3) | (i >> 2)) * ppu->brightness / 15;
+  int f = ppu->pixelOutputFormat;
+  if(ppu->forcedBlank) {
+    for(int x = 0; x < 256; x++) {
+      uint8_t* p = out + x * 8;
+      p[0 + f] = p[1 + f] = p[2 + f] = p[4 + f] = p[5 + f] = p[6 + f] = lut[0];
+    }
+    return true;
+  }
+  static FastLine fl;
+  int actMode = ppu->mode == 1 && ppu->bg3priority ? 8 : ppu->mode;
+  int layers = ppu->mode == 0 ? 4 : 3;
+  for(int l = 0; l < layers; l++) {
+    if(!ppu->layer[l].mainScreenEnabled && !ppu->layer[l].subScreenEnabled) {
+      memset(fl.pix[l], 0, 256);
+      continue;
+    }
+    int depth = ppu->mode == 0 ? 2 : (l == 2 ? 2 : 4);
+    ppu_renderBgLine(ppu, l, y, depth, ppu->mode == 0 ? 8 * l : 0, fl.pix[l], fl.pri[l]);
+  }
+  if(layers == 3) memset(fl.pix[3], 0, 256);
+  for(int l = 0; l < 6; l++) {
+    if(!ppu->windowLayer[l].window1enabled && !ppu->windowLayer[l].window2enabled) {
+      memset(fl.win[l], 0, 256);
+    } else {
+      for(int x = 0; x < 256; x++) fl.win[l][x] = ppu_getWindowState(ppu, l, x);
+    }
+  }
+  static uint8_t mainPix[256], mainLayerBuf[256], subPix[256], subLayerBuf[256];
+  ppu_composeLine(ppu, &fl, actMode, false, mainPix, mainLayerBuf);
+  bool needSub = ppu->addSubscreen;
+  if(needSub) ppu_composeLine(ppu, &fl, actMode, true, subPix, subLayerBuf);
+  for(int x = 0; x < 256; x++) {
+    int r2 = 0, g2 = 0, b2 = 0;
+    uint16_t color = ppu->cgram[mainPix[x]];
+    int r = color & 0x1f, g = (color >> 5) & 0x1f, b = (color >> 10) & 0x1f;
+    int mainLayer = mainLayerBuf[x];
+    if(mainLayer == 4 && mainPix[x] < 0xc0) mainLayer = 6;
+    bool colorWindowState = fl.win[5][x];
+    if(ppu->clipMode == 3 || (ppu->clipMode == 2 && colorWindowState) || (ppu->clipMode == 1 && !colorWindowState)) {
+      r = g = b = 0;
+    }
+    int secondLayer = 5;
+    bool mathEnabled = mainLayer < 6 && ppu->mathEnabled[mainLayer] && !(
+      ppu->preventMathMode == 3 ||
+      (ppu->preventMathMode == 2 && colorWindowState) ||
+      (ppu->preventMathMode == 1 && !colorWindowState)
+    );
+    if(mathEnabled && needSub) {
+      uint16_t c2 = ppu->cgram[subPix[x]];
+      r2 = c2 & 0x1f; g2 = (c2 >> 5) & 0x1f; b2 = (c2 >> 10) & 0x1f;
+      secondLayer = subLayerBuf[x];
+      if(secondLayer == 4 && subPix[x] < 0xc0) secondLayer = 6;
+    }
+    if(mathEnabled) {
+      bool useSub = ppu->addSubscreen && secondLayer != 5;
+      if(ppu->subtractColor) {
+        r -= useSub ? r2 : ppu->fixedColorR;
+        g -= useSub ? g2 : ppu->fixedColorG;
+        b -= useSub ? b2 : ppu->fixedColorB;
+      } else {
+        r += useSub ? r2 : ppu->fixedColorR;
+        g += useSub ? g2 : ppu->fixedColorG;
+        b += useSub ? b2 : ppu->fixedColorB;
+      }
+      if(ppu->halfColor && (secondLayer != 5 || !ppu->addSubscreen)) {
+        r >>= 1; g >>= 1; b >>= 1;
+      }
+      if(r > 31) r = 31;
+      if(g > 31) g = 31;
+      if(b > 31) b = 31;
+      if(r < 0) r = 0;
+      if(g < 0) g = 0;
+      if(b < 0) b = 0;
+    }
+    uint8_t* p = out + x * 8;
+    p[0 + f] = p[4 + f] = lut[b];
+    p[1 + f] = p[5 + f] = lut[g];
+    p[2 + f] = p[6 + f] = lut[r];
+  }
+  return true;
 }
 
 void ppu_setPixelOutputFormat(Ppu* ppu, int pixelOutputFormat) {

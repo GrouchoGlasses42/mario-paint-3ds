@@ -1,0 +1,14 @@
+# Touch-mode drawing: reach the canvas, then draw with absolute strokes.
+wait 760
+move 92 158
+until 880
+click
+until 1750
+tap 58 13
+stroke 40 50 200 60 40
+stroke 40 70 200 160 60
+tap 128 13
+stroke 60 150 220 150 30
+stroke 120 40 120 180 30
+wait 10
+shot touch_draw

@@ -12,6 +12,7 @@
 //   --only=LIST        enable only these ports
 //   --gen-disable=LIST / --gen-only=LIST   the same for generated routines (gen/)
 // Input
+//   --touch            touch-screen emulation: the cursor follows the pointer, left button = stylus
 //   --record=FILE      record input        --replay=FILE  replay input
 //   --trace=FILE       record an execution trace (merged into FILE) for tools/gen
 //   --script=FILE      scripted input (see src/runtime/script.h); ends the run when done
@@ -20,6 +21,8 @@
 //   --frames=N         stop after N frames (default: end of replay, or forever)
 //   --shot=N,N,...     save screenshots at these frames  --out=DIR (default scratch)
 //   --dump=N,N,...     dump WRAM+VRAM+CGRAM+OAM to DIR/mem_<frame>.bin at these frames
+//   --cycles-check     ROM only: compare bulk cycle stepping against per-cycle stepping
+//   --ppu=N            renderer: 0 per-pixel, 1 scanline (default), 2 both, compared
 //   --sram=FILE        battery save file (default: <rom>.srm)
 //
 // Keys: Esc quit, F12 screenshot, Z/X/A/S/Enter/RShift/arrows/D/C = port-2 pad.
@@ -45,7 +48,7 @@
 
 typedef struct Options {
   const char* rom;
-  bool reference, validate, validateAll, verify, headless;
+  bool reference, validate, validateAll, verify, headless, touch, cyclesCheck;
   const char* disable;
   const char* only;
   const char* genDisable;
@@ -57,6 +60,7 @@ typedef struct Options {
   const char* out;
   const char* sram;
   long frames;
+  int ppu;
   long shots[64];
   int numShots;
   long dumps[64];
@@ -86,6 +90,7 @@ static void parseArgs(int argc, char** argv, Options* o) {
   memset(o, 0, sizeof(*o));
   o->out = "scratch";
   o->frames = -1;
+  o->ppu = 1;
   for(int i = 1; i < argc; i++) {
     const char* a = argv[i];
 #define OPT(name) (!strncmp(a, name "=", strlen(name) + 1) ? a + strlen(name) + 1 : NULL)
@@ -95,6 +100,8 @@ static void parseArgs(int argc, char** argv, Options* o) {
     else if(!strcmp(a, "--validate-all")) o->validate = o->validateAll = true;
     else if(!strcmp(a, "--verify")) o->verify = true;
     else if(!strcmp(a, "--headless")) o->headless = true;
+    else if(!strcmp(a, "--touch")) o->touch = true;
+    else if(!strcmp(a, "--cycles-check")) o->cyclesCheck = o->reference = true;
     else if((v = OPT("--disable"))) o->disable = v;
     else if((v = OPT("--only"))) o->only = v;
     else if((v = OPT("--gen-disable"))) o->genDisable = v;
@@ -106,6 +113,7 @@ static void parseArgs(int argc, char** argv, Options* o) {
     else if((v = OPT("--out"))) o->out = v;
     else if((v = OPT("--sram"))) o->sram = v;
     else if((v = OPT("--frames"))) o->frames = strtol(v, NULL, 10);
+    else if((v = OPT("--ppu"))) o->ppu = atoi(v);
     else if((v = OPT("--dump"))) {
       while(*v && o->numDumps < 64) {
         char* end;
@@ -165,10 +173,8 @@ static void dumpMemory(const Options* o, Snes* s, uint32_t frame) {
   printf("dump: %s\n", path);
 }
 
-static void applyInput(Snes* s, const MovieFrame* fr) {
-  input_mouseMove(s->input1, fr->dx, fr->dy);
-  input_mouseButtons(s->input1, fr->buttons & 1, fr->buttons & 2);
-  s->input2->currentState = fr->pad;
+static void applyInput(Runtime* rt, const MovieFrame* fr) {
+  rt_setInput(rt, fr->dx, fr->dy, fr->buttons & MOVIE_ABSOLUTE, fr->buttons & 1, fr->buttons & 2, fr->pad);
 }
 
 static int padBit(SDL_Keycode k) {
@@ -222,8 +228,15 @@ int main(int argc, char** argv) {
     strncat(sramPath, ".srm", sizeof(sramPath) - strlen(sramPath) - 1);
   }
 
+  ppu_fastMode = o.ppu;
   Runtime* main_ = rt_create(rom, romSize, !o.reference);
   Runtime* ref = o.verify && !o.reference ? rt_create(rom, romSize, false) : NULL;
+  Runtime* slow = NULL;
+  long cyclesMismatch = 0;
+  if(o.cyclesCheck) {
+    slow = rt_create(rom, romSize, false);
+    slow->snes->fastCycles = false;
+  }
   main_->validate = o.validate;
   main_->validateAll = o.validateAll;
   if(o.only) { rt_selectPorts(main_, "all", false); rt_selectPorts(main_, o.only, true); }
@@ -269,10 +282,10 @@ int main(int argc, char** argv) {
     want.samples = 1024;
     audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if(audio) SDL_PauseAudioDevice(audio, 0);
-    SDL_SetRelativeMouseMode(SDL_TRUE);
+    if(!o.touch) SDL_SetRelativeMouseMode(SDL_TRUE);
   }
 
-  bool running = true, captured = !o.headless;
+  bool running = true, captured = !o.headless && !o.touch;
   int accDx = 0, accDy = 0;  // host mouse motion, in window pixels
   uint8_t buttons = 0;
   uint16_t pad = 0;
@@ -308,7 +321,7 @@ int main(int argc, char** argv) {
             if(captured) { accDx += e.motion.xrel; accDy += e.motion.yrel; }
             break;
           case SDL_MOUSEBUTTONDOWN:
-            if(!captured) { captured = true; SDL_SetRelativeMouseMode(SDL_TRUE); break; }
+            if(!captured && !o.touch) { captured = true; SDL_SetRelativeMouseMode(SDL_TRUE); break; }
             if(e.button.button == SDL_BUTTON_LEFT) buttons |= 1;
             if(e.button.button == SDL_BUTTON_RIGHT) buttons |= 2;
             break;
@@ -324,6 +337,15 @@ int main(int argc, char** argv) {
       fr.dy = accDy / SCALE; accDy -= fr.dy * SCALE;
       fr.buttons = buttons;
       fr.pad = pad;
+      if(o.touch) {
+        // Window pixel -> SNES pixel (the renderer keeps a logical size).
+        int mx, my, ww, wh;
+        SDL_GetMouseState(&mx, &my);
+        SDL_GetWindowSize(win, &ww, &wh);
+        fr.dx = mx * SCREEN_W / (ww ? ww : 1);
+        fr.dy = my * SCREEN_H / (wh ? wh : 1);
+        fr.buttons |= MOVIE_ABSOLUTE;
+      }
     }
     if(script) {
       const char* shotName;
@@ -338,10 +360,10 @@ int main(int argc, char** argv) {
     }
     movie_write(&rec, &fr);
 
-    applyInput(main_->snes, &fr);
+    applyInput(main_, &fr);
     rt_runFrame(main_);
     if(ref) {
-      applyInput(ref->snes, &fr);
+      applyInput(ref, &fr);
       rt_runFrame(ref);
       Cpu* rc = ref->snes->cpu;
       Cpu* mc = main_->snes->cpu;
@@ -364,6 +386,21 @@ int main(int argc, char** argv) {
           rt_copyState(main_, main_->snes, ref->snes);
         }
       }
+    }
+    if(slow) {
+      applyInput(slow, &fr);
+      rt_runFrame(slow);
+      int na = snes_saveState(main_->snes, NULL), nb = snes_saveState(slow->snes, NULL);
+      uint8_t* a = malloc(na);
+      uint8_t* b = malloc(nb);
+      snes_saveState(main_->snes, a);
+      snes_saveState(slow->snes, b);
+      if(na != nb || memcmp(a, b, na)) {
+        if(cyclesMismatch++ < 3) printf("[cycles-check] frame %ld: states differ\n", frame);
+        rt_copyState(slow, slow->snes, main_->snes);
+      }
+      free(a);
+      free(b);
     }
     for(int i = 0; i < o.numDumps; i++)
       if(o.dumps[i] == frame) dumpMemory(&o, main_->snes, (uint32_t) frame);
@@ -393,8 +430,12 @@ int main(int argc, char** argv) {
   }
 
   printf("ran %ld frames\n", frame);
+  if(ppu_fastMode == 2)
+    printf("ppu check: %llu lines compared, %llu differ\n", (unsigned long long) ppu_checkedLines,
+           (unsigned long long) ppu_mismatchedLines);
   if(trace) { trace_save(trace); trace_free(trace); }
   if(o.validate) rt_printStats(main_);
+  if(slow) printf("[cycles-check] %ld frames, %ld with differing state\n", frame, cyclesMismatch);
   if(ref) printf("[verify] %ld aligned frames compared, %d diverging; longest unaligned run %ld frames\n",
                  alignedFrames, verifyFailures, maxUnalignedRun);
   if(!o.replay && !o.script) saveSram(main_->snes, sramPath);

@@ -1,0 +1,230 @@
+// Nintendo 3DS frontend (New 3DS).
+//
+// Bottom screen: the SNES picture at 1:1, centred (32, 8) inside 320x240; the
+// stylus places the game's cursor directly and acts as the left mouse button.
+// Top screen: status text. Sound: the game's own SPC700 driver on the
+// emulated S-DSP, played through NDSP.
+//
+// Files on the SD card, in sdmc:/3ds/mariopaint/:
+//   rom.sfc (or "Mario Paint (Japan, USA).sfc")  your ROM dump, required
+//   mariopaint.srm                               battery save (created)
+//
+// Controls: stylus = cursor + left button; L or R held while touching = right
+// button; START + SELECT = save and quit.
+#include <3ds.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "rt.h"
+#include "gen_rt.h"
+#include "ppu.h"
+
+#define DIR_PATH "sdmc:/3ds/mariopaint"
+#define SRAM_PATH DIR_PATH "/mariopaint.srm"
+#define SCREEN_W 256
+#define SCREEN_H 224
+#define OFS_X 32
+#define OFS_Y 8
+
+#define AUDIO_RATE 32000
+#define AUDIO_BUFS 4
+#define AUDIO_FRAME 536  // samples per 3DS frame (32000 / 59.83, rounded up)
+
+static uint8_t* readFile(const char* path, int* size) {
+  FILE* f = fopen(path, "rb");
+  if(!f) return NULL;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  uint8_t* buf = malloc(n);
+  if(!buf || fread(buf, 1, n, f) != (size_t) n) { free(buf); fclose(f); return NULL; }
+  fclose(f);
+  *size = (int) n;
+  return buf;
+}
+
+static void waitForExit(void) {
+  printf("\nPress START to exit.\n");
+  while(aptMainLoop()) {
+    hidScanInput();
+    if(hidKeysDown() & KEY_START) break;
+    gspWaitForVBlank();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Video: copy the PPU's line buffer into the bottom framebuffer (RGB565,
+// rotated: the framebuffer is 240 pixels tall per column, column-major).
+
+static void blitFrame(Ppu* ppu) {
+  u16* fb = (u16*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+  for(int y = 0; y < SCREEN_H; y++) {
+    int line = ppu->frameInterlace ? y : y + (ppu->evenFrame ? 0 : 239);
+    const uint8_t* src = &ppu->pixelBuffer[line * 2048];
+    int col = 239 - (y + OFS_Y);
+    u16* dst = fb + OFS_X * 240 + col;
+    for(int x = 0; x < SCREEN_W; x++) {
+      const uint8_t* p = src + x * 8;  // BGRX, even pixel of the doubled line
+      dst[x * 240] = ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3);
+    }
+  }
+}
+
+static void clearBottom(void) {
+  for(int i = 0; i < 2; i++) {
+    u16* fb = (u16*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+    memset(fb, 0, 320 * 240 * 2);
+    gfxSwapBuffers();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Audio
+
+static ndspWaveBuf waveBufs[AUDIO_BUFS];
+static int16_t* audioMem;
+static bool audioOk;
+
+static void audioInit(void) {
+  if(R_FAILED(ndspInit())) {
+    printf("No sound: NDSP unavailable (dump dspfirm.cdc\nwith DSP1 to enable audio).\n");
+    return;
+  }
+  ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+  ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+  ndspChnSetRate(0, AUDIO_RATE);
+  ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+  float mix[12] = { 1.0f, 1.0f };
+  ndspChnSetMix(0, mix);
+  audioMem = linearAlloc(AUDIO_BUFS * AUDIO_FRAME * 4);
+  memset(audioMem, 0, AUDIO_BUFS * AUDIO_FRAME * 4);
+  memset(waveBufs, 0, sizeof(waveBufs));
+  for(int i = 0; i < AUDIO_BUFS; i++) {
+    waveBufs[i].data_vaddr = audioMem + i * AUDIO_FRAME * 2;
+    waveBufs[i].nsamples = AUDIO_FRAME;
+    waveBufs[i].status = NDSP_WBUF_DONE;
+  }
+  audioOk = true;
+}
+
+static void audioFrame(Snes* snes) {
+  if(!audioOk) return;
+  for(int i = 0; i < AUDIO_BUFS; i++) {
+    if(waveBufs[i].status == NDSP_WBUF_DONE) {
+      int16_t* buf = (int16_t*) waveBufs[i].data_vaddr;
+      snes_setSamples(snes, buf, AUDIO_FRAME);
+      DSP_FlushDataCache(buf, AUDIO_FRAME * 4);
+      ndspChnWaveBufAdd(0, &waveBufs[i]);
+      return;
+    }
+  }
+}
+
+static void audioExit(void) {
+  if(!audioOk) return;
+  ndspChnWaveBufClear(0);
+  ndspExit();
+  linearFree(audioMem);
+}
+
+// ---------------------------------------------------------------------------
+// Battery save
+
+static uint32_t sramHash(Snes* s) {
+  uint32_t h = 2166136261u;
+  for(uint32_t i = 0; i < s->cart->ramSize; i++) h = (h ^ s->cart->ram[i]) * 16777619u;
+  return h;
+}
+
+static void saveSram(Snes* s) {
+  static uint8_t buf[0x20000];
+  int size = snes_saveBattery(s, buf);
+  if(size <= 0) return;
+  FILE* f = fopen(SRAM_PATH, "wb");
+  if(f) { fwrite(buf, 1, size, f); fclose(f); }
+}
+
+// ---------------------------------------------------------------------------
+
+int main(int argc, char** argv) {
+  osSetSpeedupEnable(true);
+  gfxInitDefault();
+  gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
+  gfxSetDoubleBuffering(GFX_BOTTOM, true);
+  consoleInit(GFX_TOP, NULL);
+  printf("Mario Paint - native 3DS port (WIP)\n\n");
+
+  mkdir("sdmc:/3ds", 0777);
+  mkdir(DIR_PATH, 0777);
+  int romSize = 0;
+  uint8_t* rom = readFile(DIR_PATH "/rom.sfc", &romSize);
+  if(!rom) rom = readFile(DIR_PATH "/Mario Paint (Japan, USA).sfc", &romSize);
+  if(!rom) {
+    printf("ROM not found. Put your dump at\n" DIR_PATH "/rom.sfc\n");
+    waitForExit();
+    gfxExit();
+    return 0;
+  }
+
+  Runtime* rt = rt_create(rom, romSize, true);
+  rt_applySettings(rt);
+  int sramSize;
+  uint8_t* sram = readFile(SRAM_PATH, &sramSize);
+  if(sram) { snes_loadBattery(rt->snes, sram, sramSize); free(sram); }
+  uint32_t savedHash = sramHash(rt->snes);
+
+  audioInit();
+  clearBottom();
+  printf("Generated routines: %d\n", g_numGenFuncs);
+  printf("Stylus: cursor + left button\nL/R + stylus: right button\nSTART+SELECT: save and quit\n\n");
+
+  u64 lastReport = svcGetSystemTick();
+  u64 busyTicks = 0;
+  int frames = 0, cx = 128, cy = 112;
+  while(aptMainLoop()) {
+    hidScanInput();
+    u32 held = hidKeysHeld();
+    if((held & KEY_START) && (held & KEY_SELECT)) break;
+    touchPosition tp;
+    bool touching = held & KEY_TOUCH;
+    if(touching) {
+      hidTouchRead(&tp);
+      cx = tp.px - OFS_X;
+      cy = tp.py - OFS_Y;
+    }
+    bool right = touching && (held & (KEY_L | KEY_R));
+    rt_setInput(rt, cx, cy, true, touching && !right, right, 0);
+
+    u64 t0 = svcGetSystemTick();
+    rt_runFrame(rt);
+    blitFrame(rt->snes->ppu);
+    audioFrame(rt->snes);
+    busyTicks += svcGetSystemTick() - t0;
+
+    gfxFlushBuffers();
+    gfxSwapBuffers();
+    gspWaitForVBlank();
+
+    frames++;
+    u64 now = svcGetSystemTick();
+    if(now - lastReport >= SYSCLOCK_ARM11) {
+      double secs = (double) (now - lastReport) / SYSCLOCK_ARM11;
+      printf("\x1b[12;0H%5.1f fps, frame time %5.1f ms   \n", frames / secs,
+             (double) busyTicks / frames * 1000.0 / SYSCLOCK_ARM11);
+      frames = 0;
+      busyTicks = 0;
+      lastReport = now;
+      uint32_t h = sramHash(rt->snes);
+      if(h != savedHash) { saveSram(rt->snes); savedHash = h; }
+    }
+  }
+
+  saveSram(rt->snes);
+  audioExit();
+  rt_destroy(rt);
+  free(rom);
+  gfxExit();
+  return 0;
+}

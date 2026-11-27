@@ -11,13 +11,13 @@
 #define CURSOR_Y 0x04DE
 #define MOVE_TIMEOUT 600
 
-enum { CMD_WAIT, CMD_UNTIL, CMD_MOVE, CMD_MOVESPRITE, CMD_PRESS, CMD_RELEASE, CMD_RPRESS, CMD_RRELEASE, CMD_PAD, CMD_SHOT, CMD_LOG };
+enum { CMD_TOUCH, CMD_STROKE, CMD_WAIT, CMD_UNTIL, CMD_MOVE, CMD_MOVESPRITE, CMD_PRESS, CMD_RELEASE, CMD_RPRESS, CMD_RRELEASE, CMD_PAD, CMD_SHOT, CMD_LOG };
 
 typedef struct Cmd {
   int op;
   int a, b;
   char text[96];
-  int c3;
+  int c3, c4, c5;
   int line;
 } Cmd;
 
@@ -31,6 +31,8 @@ struct Script {
   uint8_t buttons;
   uint16_t pad;
   uint32_t frame;
+  bool absolute;     // touch mode: cursor placed directly
+  int ax, ay;        // absolute cursor position
 };
 
 static void add(Script* s, Cmd c) {
@@ -74,6 +76,29 @@ Script* script_load(const char* path) {
       int idx = 0;
       sscanf(rest, "%d %d %d", &idx, &x, &y);
       c.op = CMD_MOVESPRITE; c.c3 = idx; c.a = x; c.b = y; add(s, c);
+    }
+    else if(!strcmp(op, "touch")) {
+      sscanf(rest, "%d %d", &x, &y);
+      c.op = CMD_TOUCH; c.a = x; c.b = y; add(s, c);
+    }
+    else if(!strcmp(op, "tap")) {
+      sscanf(rest, "%d %d", &x, &y);
+      c.op = CMD_TOUCH; c.a = x; c.b = y; add(s, c);
+      c.op = CMD_WAIT; c.a = 1; add(s, c);
+      c.op = CMD_PRESS; add(s, c);
+      c.op = CMD_WAIT; c.a = 3; add(s, c);
+      c.op = CMD_RELEASE; add(s, c);
+      c.op = CMD_WAIT; c.a = 4; add(s, c);
+    }
+    else if(!strcmp(op, "stroke")) {
+      int x2 = 0, y2 = 0, n = 30;
+      sscanf(rest, "%d %d %d %d %d", &x, &y, &x2, &y2, &n);
+      c.op = CMD_TOUCH; c.a = x; c.b = y; add(s, c);
+      c.op = CMD_WAIT; c.a = 1; add(s, c);
+      c.op = CMD_PRESS; add(s, c);
+      c.op = CMD_STROKE; c.a = x; c.b = y; c.c3 = x2; c.c4 = y2; c.c5 = n < 1 ? 1 : n; add(s, c);
+      c.op = CMD_RELEASE; add(s, c);
+      c.op = CMD_WAIT; c.a = 2; add(s, c);
     }
     else if(!strcmp(op, "press")) { c.op = CMD_PRESS; add(s, c); }
     else if(!strcmp(op, "release")) { c.op = CMD_RELEASE; add(s, c); }
@@ -148,6 +173,19 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
         if(s->timer >= c->a) { s->timer = 0; s->pc++; continue; }
         s->timer++;
         break;
+      case CMD_TOUCH:
+        s->absolute = true;
+        s->ax = c->a;
+        s->ay = c->b;
+        s->pc++;
+        continue;
+      case CMD_STROKE:
+        if(s->timer > c->c5) { s->timer = 0; s->pc++; continue; }
+        s->absolute = true;
+        s->ax = c->a + (c->c3 - c->a) * s->timer / c->c5;
+        s->ay = c->b + (c->c4 - c->b) * s->timer / c->c5;
+        s->timer++;
+        break;
       case CMD_UNTIL:
         if((int) s->frame >= c->a) { s->pc++; continue; }
         break;
@@ -158,6 +196,7 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
         break;
       case CMD_MOVE:
       case CMD_MOVESPRITE: {
+        s->absolute = false;
         int tx = c->a, ty = c->b;
         if(c->op == CMD_MOVESPRITE) {
           // Target = PPU OAM entry position + offset (follows moving sprites).
@@ -192,6 +231,11 @@ bool script_step(Script* s, Snes* snes, MovieFrame* out, const char** shotName) 
   }
   out->buttons = s->buttons;
   out->pad = s->pad;
+  if(s->absolute) {
+    out->dx = s->ax;
+    out->dy = s->ay;
+    out->buttons |= MOVIE_ABSOLUTE;
+  }
   s->frame++;
   return s->pc < s->count || *shotName != NULL;
 }

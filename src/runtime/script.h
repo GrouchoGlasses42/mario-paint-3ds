@@ -12,6 +12,9 @@
 //   press / release   hold / release the left button (rpress / rrelease: right)
 //   click / rclick    press for 2 frames, release for 4
 //   drag X Y          press, move, release
+//   touch X Y         touch mode: place the cursor at (X, Y) directly (stays in touch mode)
+//   tap X Y           touch, press, release
+//   stroke X1 Y1 X2 Y2 N   touch at P1, press, move to P2 over N frames, release
 //   pad BUTTONS N     hold port-2 joypad buttons (e.g. "start", "a+b") N frames
 //   shot NAME         save a screenshot (handled by the frontend)
 //   log TEXT          print TEXT with the frame number and cursor position

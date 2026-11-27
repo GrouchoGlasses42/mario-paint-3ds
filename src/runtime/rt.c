@@ -178,7 +178,7 @@ static void buildIndexes(void) {
   qsort(g_portOrder, g_numPorts, sizeof(int), cmpPort);
   for(int i = 1; i < g_numPorts; i++) {
     if(g_ports[g_portOrder[i]].adr == g_ports[g_portOrder[i - 1]].adr) {
-      fprintf(stderr, "ports: duplicate entry %06X\n", g_ports[g_portOrder[i]].adr);
+      fprintf(stderr, "ports: duplicate entry %06X\n", (unsigned) g_ports[g_portOrder[i]].adr);
       exit(1);
     }
   }
@@ -274,7 +274,7 @@ int rt_compare(Snes* a, Snes* b, int maxDiffs, const char* label) {
 #define DIFF(...) do { if(n < maxDiffs) { printf("  %s: ", label); printf(__VA_ARGS__); printf("\n"); } n++; } while(0)
   for(uint32_t i = 0; i < 0x20000; i++) {
     if(i >= STACK_FLOOR && i <= sp) continue;
-    if(a->ram[i] != b->ram[i]) DIFF("WRAM $%05X ref=%02X got=%02X", 0x7e0000 + i, a->ram[i], b->ram[i]);
+    if(a->ram[i] != b->ram[i]) DIFF("WRAM $%05X ref=%02X got=%02X", (unsigned) (0x7e0000 + i), a->ram[i], b->ram[i]);
   }
   for(int i = 0; i < 0x8000; i++)
     if(a->ppu->vram[i] != b->ppu->vram[i]) DIFF("VRAM word $%04X ref=%04X got=%04X", i, a->ppu->vram[i], b->ppu->vram[i]);
@@ -289,7 +289,7 @@ int rt_compare(Snes* a, Snes* b, int maxDiffs, const char* label) {
     if(a->apu->inPorts[i] != b->apu->inPorts[i]) DIFF("APU port %d ref=%02X got=%02X", i, a->apu->inPorts[i], b->apu->inPorts[i]);
   if(a->cart->ramSize && a->cart->ramSize == b->cart->ramSize) {
     for(uint32_t i = 0; i < a->cart->ramSize; i++)
-      if(a->cart->ram[i] != b->cart->ram[i]) DIFF("SRAM $%04X ref=%02X got=%02X", i, a->cart->ram[i], b->cart->ram[i]);
+      if(a->cart->ram[i] != b->cart->ram[i]) DIFF("SRAM $%04X ref=%02X got=%02X", (unsigned) i, a->cart->ram[i], b->cart->ram[i]);
   }
   for(int i = 0; i < 8; i++) {
     DmaChannel* x = &a->dma->channel[i];
@@ -419,6 +419,12 @@ static bool dispatch(Runtime* rt, uint32_t adr, int* status) {
   // Validation: snapshot, run native, run the ROM routine on the snapshot,
   // compare. On mismatch roll back and let the caller run the ROM routine.
   rt_flush();
+  if(!rt->scratch) {  // created on first use (saves memory when not validating)
+    rt->scratch = snes_init();
+    snes_loadRom(rt->scratch, rt->rom, rt->romSize);
+    input_setType(rt->scratch->input1, INPUT_MOUSE);
+    input_setType(rt->scratch->input2, INPUT_JOYPAD);
+  }
   Snapshot sn;
   snapTake(&sn, s);
   uint16_t sp0 = c->sp;
@@ -450,7 +456,7 @@ static bool dispatch(Runtime* rt, uint32_t adr, int* status) {
     return true;
   }
   char label[96];
-  snprintf(label, sizeof(label), "%06X %s", adr & 0x7fffff, t.name);
+  snprintf(label, sizeof(label), "%06X %s", (unsigned) (adr & 0x7fffff), t.name);
   bool report = (int) t.st->failed < rt->maxReports;
   int diffs;
   char regs[256];
@@ -469,7 +475,8 @@ static bool dispatch(Runtime* rt, uint32_t adr, int* status) {
     return true;
   }
   if(report) printf("[validate] %s: MISMATCH on call %u (frame %u; native ints %u, ref ints %u, ref cycles %llu)\n",
-                    label, t.st->calls, s->frames, c->intCount - ints0, rt->scratch->cpu->intCount - refInts0,
+                    label, t.st->calls, (unsigned) s->frames, (unsigned) (c->intCount - ints0),
+                    (unsigned) (rt->scratch->cpu->intCount - refInts0),
                     (unsigned long long) (rt->scratch->cycles));
   t.st->failed++;
   snapLoad(&sn, s);
@@ -547,6 +554,25 @@ void rt_wai(void) {
 }
 
 // ---------------------------------------------------------------------------
+// Input
+
+void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool right, uint16_t pad) {
+  Snes* s = rt->snes;
+  if(absolute) {
+    if(dx < 0) dx = 0;
+    if(dx > 255) dx = 255;
+    if(dy < 0) dy = 0;
+    if(dy > 223) dy = 223;
+    s->ram[CURSOR_X_ADR] = dx; s->ram[CURSOR_X_ADR + 1] = 0;
+    s->ram[CURSOR_Y_ADR] = dy; s->ram[CURSOR_Y_ADR + 1] = 0;
+  } else {
+    input_mouseMove(s->input1, dx, dy);
+  }
+  input_mouseButtons(s->input1, left, right);
+  s->input2->currentState = pad;
+}
+
+// ---------------------------------------------------------------------------
 // Lifecycle
 
 Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
@@ -569,16 +595,18 @@ Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
     rt->snes->cpu->hookBits = rt->hookBits;
     rt->snes->cpu->hook = onHook;
     rt->snes->cpu->hookCtx = rt;
-    rt->scratch = snes_init();
-    snes_loadRom(rt->scratch, rom, romSize);
-    input_setType(rt->scratch->input1, INPUT_MOUSE);
-    input_setType(rt->scratch->input2, INPUT_JOYPAD);
+    rt->rom = rom;
+    rt->romSize = romSize;
     GameThread* t = calloc(1, sizeof(GameThread));
     t->rt = rt;
     pthread_mutex_init(&t->mu, NULL);
     pthread_cond_init(&t->cv, NULL);
     rt->thread = t;
-    pthread_create(&t->thread, NULL, gameThreadMain, t);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1024 * 1024);  // generated code nests deeply
+    pthread_create(&t->thread, &attr, gameThreadMain, t);
+    pthread_attr_destroy(&attr);
   }
   return rt;
 }
@@ -617,7 +645,7 @@ static void selectList(const char* spec, bool enable, int count, PortStats* stat
     for(int i = 0; i < count; i++) {
       if(adrOf(i) == adr) { stats[i].disabled = !enable; found = true; }
     }
-    if(!found) fprintf(stderr, "no routine at %06X\n", adr);
+    if(!found) fprintf(stderr, "no routine at %06X\n", (unsigned) adr);
     s = *end ? end + 1 : end;
   }
 }
@@ -649,7 +677,7 @@ void rt_printStats(Runtime* rt) {
     PortStats* st = &rt->stats[i];
     if(st->calls) reached++;
     if(st->calls && !st->failed) ok++;
-    printf("%06X   %-40s %10u %10u %8u %9u%s\n", g_ports[i].adr, g_ports[i].name, st->calls, st->validated,
+    printf("%06X   %-40s %10u %10u %8u %9u%s\n", (unsigned) g_ports[i].adr, g_ports[i].name, st->calls, st->validated,
            st->failed, st->unchecked, st->disabled ? "  (disabled)" : "");
   }
   printf("hand ports: %d, %d reached, %d reached without failures\n", g_numPorts, reached, ok);
@@ -664,7 +692,7 @@ void rt_printStats(Runtime* rt) {
     if(st->calls && !st->failed) gok++;
     if(st->failed) {
       gfail++;
-      printf("gen %06X m%dx%d: %u calls, %u validated, %u FAILED, %u unchecked\n", g_genFuncs[i].adr,
+      printf("gen %06X m%dx%d: %u calls, %u validated, %u FAILED, %u unchecked\n", (unsigned) g_genFuncs[i].adr,
              g_genFuncs[i].m, g_genFuncs[i].x, st->calls, st->validated, st->failed, st->unchecked);
     }
   }

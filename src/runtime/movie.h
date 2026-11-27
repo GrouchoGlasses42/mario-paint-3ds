@@ -1,9 +1,9 @@
 // Input recordings: one entry per frame, replayed identically into every
 // instance (reference, hybrid, 3DS) so runs can be compared.
 //
-// Mouse input is stored as SNES Mouse motion plus buttons, i.e. what the
-// hardware mouse reports. (Absolute stylus input arrives once the game's
-// cursor routine is ported.)
+// Mouse input is stored either as SNES Mouse motion plus buttons (what the
+// hardware mouse reports) or, for touch input, as an absolute cursor position
+// written to the game's cursor variables at the frame boundary.
 #ifndef MOVIE_H
 #define MOVIE_H
 
@@ -11,9 +11,11 @@
 #include <stdint.h>
 #include <stdio.h>
 
+enum { MOVIE_ABSOLUTE = 0x80 };  // buttons flag: dx/dy hold an absolute cursor position
+
 typedef struct MovieFrame {
-  int16_t dx, dy;      // SNES Mouse motion this frame
-  uint8_t buttons;     // bit0 = left, bit1 = right
+  int16_t dx, dy;      // SNES Mouse motion this frame, or absolute position (MOVIE_ABSOLUTE)
+  uint8_t buttons;     // bit0 = left, bit1 = right, bit7 = MOVIE_ABSOLUTE
   uint8_t reserved;
   uint16_t pad;        // port 2 joypad, LakeSnes button order (bit n = button n)
 } MovieFrame;
