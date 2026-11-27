@@ -1,186 +1,314 @@
-# Mario Paint — native 3DS port
+# Mario Paint for the New 3DS
 
-A native port of SNES *Mario Paint* to the New 3DS. The stylus replaces the
-SNES Mouse. See [docs/PLAN.md](docs/PLAN.md) for the architecture and status.
+This is a native port of the SNES game *Mario Paint* to the New 3DS and the
+New 2DS XL. You use the stylus in place of the SNES Mouse. For the
+architecture and the status, refer to [docs/PLAN.md](docs/PLAN.md).
 
-This repository contains no Nintendo data. You need your own ROM dump:
-*Mario Paint (Japan, USA)*, headerless, CRC32 `38C9626C`. Graphics, samples,
-music and code are read from it, at runtime or at build time (`gen/`). Never
-commit or distribute the ROM, or anything generated from it: `gen/`, a
-`mariopaint.3dsx` built with `gen/`, traces, screenshots or recordings.
-`.gitignore` covers these.
+## The ROM
 
-## How it works, in one paragraph
+This repository does not contain the ROM or data from the ROM. You must
+supply your own ROM dump:
 
-The SNES hardware (PPU, APU, DMA) comes from [LakeSnes](https://github.com/angelo-wf/LakeSnes).
-The game's own 65816 code runs as native C. Most of it comes from a generator
-(`tools/gen`) that turns each routine into C operating on the emulated register
-file. A few routines are hand-written ports (`src/game`). Anything without a
-native version runs on the 65816 interpreter, and native code can hand back to
-it at any instruction boundary. So the game is always complete and correct,
-and coverage only affects speed (currently about 98% of executed
-instructions are native). The game's sound driver runs on LakeSnes's accurate
-SPC700/S-DSP.
+- Title: *Mario Paint (Japan, USA)*
+- CRC32: `38C9626C` (without a header; a 512-byte copier header is also
+  permitted)
+
+The software reads the graphics, the samples, the music and the code from the
+ROM. It reads some of this data when it runs. It reads the code when you build
+it (`gen/`).
+
+> **CAUTION:** Do not commit the ROM or the files that you make from it. Do
+> not give these files to other persons. These files are:
+>
+> - `gen/` (the generated code)
+> - `mariopaint.cia` and `mariopaint.3dsx` (they contain `gen/`)
+> - `res/3ds/local/` (the icon and the jingle from the ROM)
+> - traces, screenshots and recordings
+>
+> The `.gitignore` file keeps these files out of the repository.
+
+## How the port operates
+
+- [LakeSnes](https://github.com/angelo-wf/LakeSnes) supplies the SNES
+  hardware: the PPU, the APU and the DMA.
+- The 65816 code of the game runs as native C code. A generator
+  (`tools/gen`) makes most of this code. It changes each routine of the game
+  into C code that operates on the emulated registers.
+- A small number of routines are ports that a person wrote by hand
+  (`src/game`).
+- The 65816 interpreter runs all the code that has no native version. Native
+  code can stop at each instruction, and the interpreter then continues.
+- Thus the game is always complete and correct. The quantity of native code
+  changes only the speed. At this time, more than 99% of the instructions
+  that the game executes are native.
+- The sound driver of the game runs on the accurate SPC700 and S-DSP of
+  LakeSnes.
+
+## Build the 3DS version (one step)
+
+### Necessary tools
+
+You must have these tools on your computer:
+
+- git, cmake, python3, make and a C/C++ compiler
+- [devkitPro](https://devkitpro.org/wiki/Getting_Started) with the `3ds-dev`
+  package
+
+SDL2 is not necessary for the 3DS version.
+
+### Procedure
+
+1. Do this command:
+
+   ```
+   tools/build_cia.sh "Mario Paint (Japan, USA).sfc"
+   ```
+
+2. Wait approximately 90 seconds. The script makes `mariopaint.cia` and
+   `mariopaint.3dsx`.
+3. Install `mariopaint.cia` with FBI. As an alternative, copy
+   `mariopaint.3dsx` to `sdmc:/3ds/` and start it from the Homebrew Launcher.
+4. Copy your ROM to `sdmc:/3ds/mariopaint/rom.sfc`.
+5. Copy the DSP firmware to `sdmc:/3ds/dspfirm.cdc`. Without this file, there
+   is no sound. To get the file, run the DSP1 homebrew one time.
+
+> **CAUTION:** `mariopaint.cia` and `mariopaint.3dsx` contain code and art
+> from your ROM. Keep them for your own use only.
+
+The script does these steps:
+
+1. It examines the ROM.
+2. It builds the desktop tool.
+3. It makes the native code from your ROM.
+4. It makes the HOME Menu icon and the jingle from your ROM. The jingle is
+   the start of the title music.
+5. It builds makerom and bannertool, if necessary.
+6. It makes `mariopaint.cia` and `mariopaint.3dsx`.
+
+The default icon is the undo dog. To use a different icon, set `ICON`, for
+example `ICON=heart tools/build_cia.sh ...`. The icons are: `undodog`,
+`heart`, `star`, `mushroom`, `flower`, `gameboy`, `dog`, `cat`, `plane`,
+`car`, `paintball` and `glove`.
+
+The CIA runs at 804 MHz, with the L2 cache and the 124 MB memory mode.
+
+### Banner logo
+
+The HOME Menu banner uses `res/3ds/logo.png`. This is the Japanese
+*Mario Paint* logo from [Logopedia](https://logos.fandom.com/wiki/Mario_Paint).
+`tools/make_banner.py` removes the Japanese characters and makes the white
+background transparent.
+
+To use a different logo, save it as `res/3ds/local/logo.png`. On macOS, a
+`.webp` file is also possible: the script changes it to PNG with `sips`. Git
+ignores the `res/3ds/local/` folder.
+
+> **NOTE:** The boot splash is the "homebrew" splash of makerom. You cannot
+> change it. The HOME Menu examines an HMAC of the splash file, and the key of
+> this HMAC is a secret in the HOME Menu code. With a different splash file,
+> the HOME Menu stops.
+
+### Build by hand
+
+```
+tools/gen/gen.sh rom.sfc                   # native code (the desktop build is necessary)
+python3 tools/make_rom_assets.py rom.sfc   # icon, jingle and banner, into res/3ds/local
+make -f Makefile.3ds                       # makes mariopaint.3dsx
+make -f Makefile.3ds cia                   # makes mariopaint.cia (makerom and bannertool on PATH or in .tools/)
+```
+
+## Use the 3DS version
+
+### Controls
+
+| Control | Function |
+|---|---|
+| Stylus | Moves the cursor and pushes the left button. Draws connected strokes. |
+| L or R (hold) | Changes to the other stroke style while you hold it. The dotted style keeps a gap between the dots at all speeds. |
+| D-pad, A, B, X or Y (hold), with the stylus | Pushes the right button. |
+| ZL or ZR | Undo (the dog). |
+| C-stick or Circle Pad | Moves the magnified view on the top screen. When you touch the canvas, the view goes back to the cursor. |
+| START | Opens the menu: resume, save states, settings, about, save and quit. |
+| B | Goes back, in the menus. |
+| START and SELECT | Saves and quits. |
+
+### Bottom screen
+
+The bottom screen shows the game picture at 1:1. There is a strip on each
+side. In left-handed mode, the strips change sides. The strips have these
+buttons:
+
+- **LINES / DOTS**: Sets the stroke style.
+- **ZOOM**: Sets the magnification of the top screen: 3x, 4x or 6x.
+- **SAVE PHOTO**: Saves the picture as a photo (640 x 480, the picture at 2x)
+  in `sdmc:/DCIM/100NIN03/HNI_####.JPG`. You can see the photo in the album
+  of the 3DS Camera application.
+- **SAVE SONG**: In the music composer, this button replaces SAVE PHOTO. It
+  pushes the PLAY button of the game and records the song from the start. The
+  recording stops 1 second after the end of the song. The button saves the
+  song in two files:
+  - `sdmc:/3ds/mariopaint/songs/SONG_####.WAV` (32 kHz, 16-bit, stereo)
+  - `sdmc:/Music/Mario Paint/SONG_####.MP3` (160 kbps, for the 3DS Sound
+    application)
+
+  To stop the recording before the end, push the button again (REC/STOP).
+  With LOOP on, you must do this.
+- **SAVE STATE**: Opens five save-state slots, as in an emulator. SAVE keeps
+  the full game at that time, with a thumbnail. LOAD puts the game back to
+  that time. Before LOAD, you must confirm. The battery save of the game
+  stays in one file.
+
+The remaining area of the strips is part of the game. Thus, you can easily
+touch the edges of the canvas.
+
+### Top screen
+
+The top screen shows a magnified view around the cursor. It also shows the
+tool, the colours, the stroke style, the zoom and the fps. The stroke style
+is yellow while you hold L or R.
+
+### Settings
+
+To open the settings, push START and select Settings. The settings are:
+
+- the default stroke style
+- the zoom
+- the volume
+- left-handed or right-handed mode
+- the fps line
+
+The software keeps the settings in `settings.ini`.
+
+### Files on the SD card
+
+All the files are in `sdmc:/3ds/mariopaint/`.
+
+| File | Content |
+|---|---|
+| `rom.sfc` | Your ROM dump. |
+| `mariopaint.srm` | The battery save. |
+| `slot1.state` to `slot5.state` | The save states. |
+| `slot1.thm` to `slot5.thm` | The thumbnails of the save states. |
+| `settings.ini` | The settings. |
+| `songs/` | The songs, as WAV files. |
+| `log.txt` | The startup steps, the fps (one time each second) and the exit times. |
+
+The software writes the battery save only when it changes. It also writes it
+when the 3DS goes to sleep or to the HOME Menu, and when the software stops.
+It writes a temporary file first. Thus, a power loss does not cause damage to
+the save.
+
+Each save state contains the CRC32 of the ROM. The software does not load a
+state from a different ROM or a different state format.
+
+When you report a problem, include `log.txt`.
+
+> **NOTE:** Version 1.0 had battery-save slots (`slotN.srm`). The software
+> copies the slot that was in use to `mariopaint.srm`. It does not delete
+> the old files.
+
+A build with generated code starts only with the ROM that it was made from.
+`gen/` contains the CRC32 of that ROM.
+
+### Test mode
+
+This mode is for tests in an emulator. To start it, put a file with the name
+`debug-shots` in `sdmc:/3ds/mariopaint/`. The software then saves the two
+screens as BMP files each 10 seconds. It also does these steps
+automatically:
+
+1. It saves a photo.
+2. It records 5 seconds of sound.
+3. It saves a state in slot 5.
+4. It loads that state.
+5. It quits.
 
 ## Desktop build (development)
 
-Requires CMake and SDL2 (`brew install cmake sdl2`; without SDL2 the tool is
-built headless only).
+### Build and run
+
+You must have CMake and SDL2 (`brew install cmake sdl2`). Without SDL2, the
+build makes only the headless tool.
 
 ```
 cmake -S . -B build && cmake --build build -j
-tools/gen/gen.sh "Mario Paint (Japan, USA).sfc"   # optional: generate native code (~40 s)
-cmake -S . -B build && cmake --build build -j     # pick up gen/
-./build/mp "Mario Paint (Japan, USA).sfc"         # SNES Mouse (captured)
-./build/mp --touch "Mario Paint (Japan, USA).sfc" # stylus emulation: cursor follows the pointer, connected strokes
+tools/gen/gen.sh "Mario Paint (Japan, USA).sfc"   # optional: makes the native code (approximately 40 s)
+cmake -S . -B build && cmake --build build -j     # adds gen/ to the build
+./build/mp "Mario Paint (Japan, USA).sfc"         # SNES Mouse (the window captures the mouse)
+./build/mp --touch "Mario Paint (Japan, USA).sfc" # stylus emulation: the cursor follows the pointer, connected strokes
 ```
 
-Esc releases the mouse, and Esc again quits. F12 saves a screenshot to `scratch/`.
+Push Esc to release the mouse. Push Esc again to quit. Push F12 to save a
+screenshot in `scratch/`.
 
-### Checking correctness
+### Correctness checks
 
-| Command | What it does |
+| Command | Function |
 |---|---|
-| `mp --validate rom` | every native routine call is checked against the ROM routine (snapshot, run both, compare memory and registers); mismatches are rolled back and reported |
-| `mp --verify rom` | a ROM-only instance runs alongside and frames are compared. Native timing is approximate, so this mostly shows ±1 frame skews around loading |
-| `mp --ppu=2 rom` | renders every line with both the fast and the reference PPU renderer and compares them |
-| `mp --cycles-check rom` | compares bulk cycle stepping against per-cycle stepping (bit-exact) |
-| `mp --headless --render-thread rom` | draws on a render thread replaying the PPU log, as on the 3DS (screenshots compare equal with `tools/pngdiff.py`) |
-| `mp --headless --ui --script=F rom` | runs the 3DS interface (SAVE via `uitap 304 120`, L/R via `hold l`); screenshots show both 3DS screens, photos go to `<out>/DCIM` |
-| `mp --headless --audio-hash rom` | prints a hash of the sound output, to check that APU/DSP changes are bit-exact |
-| `mp --reference rom` | ROM only, no native code |
-| `--gen-disable=ADDR,..` / `--gen-only=..` / `--disable=..` / `--only=..` | choose which generated routines or hand ports run natively |
-| `MP_WATCH=1 mp ...` | report if execution ever leaves ROM, with the recent native dispatches |
-| `MP_INTERP_PROFILE=1 mp ...` | list the most interpreted addresses (coverage gaps) |
+| `mp --validate rom` | Compares each call of a native routine with the ROM routine. It keeps a copy of the state, runs the two versions, and compares the memory and the registers. It reports each difference and puts the state back. |
+| `mp --verify rom` | Runs a second instance with only ROM code and compares the frames. The native timing is approximate, thus this check shows mostly differences of ±1 frame near loading. |
+| `mp --ppu=2 rom` | Draws each line with the fast PPU renderer and with the reference PPU renderer, and compares the two lines. |
+| `mp --cycles-check rom` | Compares bulk cycle steps with single cycle steps. The result must be bit-exact. |
+| `mp --headless --render-thread rom` | Draws on a render thread from the PPU log, as on the 3DS. Use `tools/pngdiff.py` to compare the screenshots. |
+| `mp --headless --ui --script=F rom` | Runs the 3DS interface. In the script, `uitap 304 120` pushes SAVE and `hold l` holds L. The screenshots show the two 3DS screens. The photos go to `<out>/DCIM`. |
+| `mp --headless --audio-hash rom` | Shows a hash of the sound output. Use it to make sure that changes to the APU or the DSP are bit-exact. |
+| `mp --reference rom` | Runs only ROM code, without native code. |
+| `--gen-disable=ADDR,..`, `--gen-only=..`, `--disable=..`, `--only=..` | Select the generated routines and the hand ports that run natively. |
+| `MP_WATCH=1 mp ...` | Reports when the execution goes out of the ROM, with the last native calls. |
+| `MP_INTERP_PROFILE=1 mp ...` | Shows the addresses that the interpreter runs most. These addresses have no native code. |
 
 ### Headless runs, scripts and recordings
 
 ```
-mp --headless --frames=3000 --shot=600,2999 rom          # screenshots to scratch/
-mp --headless --script=tests/scripts/canvas_tour.txt rom # scripted input (see src/runtime/script.h)
-mp --record=run.mpm rom / mp --replay=run.mpm rom        # record / replay input
-mp --headless --dump=1000 rom                            # memory dump; inspect with tools/memdump.py
+mp --headless --frames=3000 --shot=600,2999 rom          # screenshots in scratch/
+mp --headless --script=tests/scripts/canvas_tour.txt rom # scripted input (refer to src/runtime/script.h)
+mp --record=run.mpm rom / mp --replay=run.mpm rom        # records the input / plays it again
+mp --headless --dump=1000 rom                            # memory dump (examine it with tools/memdump.py)
 ```
 
-## Nintendo 3DS: one-step build
+## Port a routine by hand
 
-You need your own ROM dump and, on your computer: git, cmake, python3, a C/C++
-compiler, make, and [devkitPro](https://devkitpro.org/wiki/Getting_Started)
-with the `3ds-dev` package. Then:
-
-```
-tools/build_cia.sh "Mario Paint (Japan, USA).sfc"
-```
-
-It checks the ROM (a 512-byte copier header is fine), builds the desktop tool,
-generates the native code from your ROM, makes the home-menu icon (the undo
-dog; `ICON=heart tools/build_cia.sh ...` for another: heart, star, mushroom,
-flower, gameboy, dog, cat, plane, car, paintball, glove) and jingle (the
-opening of the title music) from your ROM, builds
-makerom and bannertool if needed, and produces `mariopaint.cia` (install with
-FBI) and `mariopaint.3dsx` (Homebrew Launcher). About a minute and a half. The
-files contain code and art made from your ROM: keep them for yourself.
-
-**Banner logo (optional).** Save the Japanese *Mario Paint* logo (the 1000x166
-image from Logopedia) as
-`res/3ds/local/logo.png` (or `.webp`, converted with sips on macOS) before
-building, and the banner uses it, with the
-Japanese characters removed (`tools/make_banner.py`). That folder is
-gitignored. Without it the banner is the original artwork in `res/3ds`.
-(The boot splash stays makerom's "homebrew" one: the HOME Menu checks an HMAC
-over the splash file, keyed with a secret from its own code, and stops on any
-other splash.)
-
-On the SD card: your ROM at `sdmc:/3ds/mariopaint/rom.sfc`, and
-`sdmc:/3ds/dspfirm.cdc` for sound (dump it once with the DSP1 homebrew). The
-CIA runs at 804 MHz with the L2 cache and the 124 MB memory mode.
-
-### Controls
-
-| | |
-|---|---|
-| Stylus | cursor and left button; draws connected strokes |
-| L / R (hold) | the other stroke style: dotted (spaced dots at any speed, like the original with a fast mouse) |
-| D-pad / A / B / X / Y (hold) + stylus | right button |
-| ZL / ZR | undo (the dog) |
-| C-stick | look around in the top-screen magnifier (touching the canvas recentres it) |
-| START | menu: resume, save states, settings, about, save and quit |
-| B | back, in menus |
-| START + SELECT | save and quit |
-
-The bottom screen keeps the picture at 1:1. The side strips (swapped in
-left-handed mode):
-
-- **LINES / DOTS**: stroke style (L/R swaps it while held).
-- **ZOOM**: top-screen magnification, 3x/4x/6x.
-- **SAVE PHOTO**: the picture as a photo, `sdmc:/DCIM/100NIN03/HNI_####.JPG`
-  (640x480, the picture at 2x), for the 3DS Camera app's album. In the music
-  composer it is **SAVE SONG**: it plays the song from the start (pressing the
-  game's PLAY) and records it until it ends, plus a second for the last notes,
-  as `sdmc:/3ds/mariopaint/songs/SONG_####.WAV` (32 kHz, 16-bit stereo) and
-  `sdmc:/Music/Mario Paint/SONG_####.MP3` (160 kbps, for the 3DS Sound app).
-  Press it again (REC/STOP) to stop early, e.g. with LOOP on.
-- **SAVE STATE**: five save-state slots, like an emulator's: SAVE stores the
-  whole game at that moment (with a thumbnail), LOAD puts you back exactly
-  there (after a confirmation). The game's own battery save stays one file.
-
-The rest of the strips belongs to the game, so the canvas edges are easy to
-reach. The top screen shows a magnified view around the cursor, the tool,
-colours, stroke style (yellow while L/R is held), zoom and fps.
-
-**Settings** (START > Settings, kept in `settings.ini`): default stroke style,
-zoom, volume, left/right-handed, fps line.
-
-### Files
-
-In `sdmc:/3ds/mariopaint/`: `rom.sfc`, `mariopaint.srm` (the battery save,
-written via a temporary file so a power loss never corrupts it, only when it
-changed, and on sleep/HOME/exit), `slot1.state` ... `slot5.state` and
-`slotN.thm` (save states and their thumbnails; a state records the ROM's
-CRC32, so one from another ROM or build format is refused), `settings.ini`,
-`songs/`, and `log.txt` (startup steps, fps once per second, exit timings:
-include it when reporting a problem). Version 1.0's battery-save slots
-(`slotN.srm`): the one in use becomes `mariopaint.srm`; the files are left
-in place.
-
-A build with generated code only starts with the ROM it was generated from
-(its CRC32 is recorded in `gen/`). With `debug-shots` present in that folder,
-both screens are saved as BMP files every 10 seconds, and a photo, a 5-second
-recording, a save state (slot 5) and its loading, and a quit are done
-automatically (emulator testing).
-
-### Building by hand
-
-```
-tools/gen/gen.sh rom.sfc            # native code (needs the desktop build)
-python3 tools/make_rom_assets.py rom.sfc   # icon, jingle (and banner) into res/3ds/local
-make -f Makefile.3ds                # -> mariopaint.3dsx
-make -f Makefile.3ds cia            # -> mariopaint.cia (makerom and bannertool on PATH or in .tools/)
-```
-
-## Porting a routine by hand
-
-1. Read the routine in the disassembly (`refs/mp-disasm`, see below).
-2. Write `mp_XXXXXX()` in `src/game/bankNN.c`. Read ROM tables with `ROM8/ROM16`
-   (never copy ROM data into source), WRAM with `RAM8/RAM16`, and hardware with
-   `rt_read8/rt_write8`. Reproduce the registers callers depend on, or declare
-   the ones they don't in the port's `ignore` mask.
-3. Add it to `src/game/ports.c`. Hand ports take precedence over generated
-   routines. Run `--validate` over the scripts and demos that reach it.
+1. Read the routine in the disassembly (`refs/mp-disasm`, refer to the next
+   section).
+2. Write `mp_XXXXXX()` in `src/game/bankNN.c`:
+   - Read ROM tables with `ROM8` and `ROM16`. Do not copy ROM data into the
+     source code.
+   - Read WRAM with `RAM8` and `RAM16`.
+   - Read and write the hardware with `rt_read8` and `rt_write8`.
+   - Make the registers that the callers use equal to the registers of the
+     original. Put the registers that the callers do not use in the `ignore`
+     mask of the port.
+3. Add the port to `src/game/ports.c`. Hand ports have priority over
+   generated routines.
+4. Run `--validate` with the scripts and the demos that use the routine.
 
 ## Reference disassembly
 
+You must use asar 1.81. Versions 1.71 and 1.9x do not make the same ROM.
+
 ```
 git clone https://github.com/Yoshifanatic1/Mario-Paint-Disassembly refs/mp-disasm
-# asar 1.81 is required (1.71 and 1.9x do not reproduce the ROM):
 git clone --depth 1 --branch v1.81 https://github.com/RPGHacker/asar .tools/asar-1.81
 cmake -S .tools/asar-1.81/src -B .tools/asar-1.81/build -DASAR_GEN_LIB=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build .tools/asar-1.81/build --target asar-standalone
-tools/build_disasm.sh "Mario Paint (Japan, USA).sfc"   # must print OK: byte-identical
+tools/build_disasm.sh "Mario Paint (Japan, USA).sfc"   # the result must be OK (byte-identical)
 ```
 
 ## Credits
 
-- Hardware layer: [LakeSnes](https://github.com/angelo-wf/LakeSnes) by angelo_wf (MIT), vendored in `src/snes`. Added: SNES Mouse, native-code hooks, a tracer hook, a scanline renderer for modes 0/1, and bulk cycle stepping.
-- MP3 encoder: [shine](https://github.com/toots/shine) (GNU LGPL v2, vendored unmodified in `src/third_party/shine` with its license). The 3DS build links it statically; its source, and the source of the rest of this port, are in this repository, so it can be rebuilt with a modified shine.
-- Reference: [Mario Paint Disassembly](https://github.com/Yoshifanatic1/Mario-Paint-Disassembly) by Yoshifanatic1 (GPL-3.0, not included).
+- **Hardware layer:** [LakeSnes](https://github.com/angelo-wf/LakeSnes) by
+  angelo_wf (MIT), in `src/snes`. Additions: the SNES Mouse, native-code
+  hooks, a tracer hook, a scanline renderer for modes 0 and 1, and bulk cycle
+  steps.
+- **MP3 encoder:** [shine](https://github.com/toots/shine) (GNU LGPL v2), in
+  `src/third_party/shine` without changes, with its license. The 3DS build
+  links it statically. The source code of shine and of this port is in this
+  repository. Thus, you can build the port again with a changed shine.
+- **Logo:** `res/3ds/logo.png`, the Japanese *Mario Paint* logo, from
+  [Logopedia](https://logos.fandom.com/wiki/Mario_Paint)
+  ([image](https://static.wikia.nocookie.net/logopedia/images/3/30/MarioPaintJapan.png)).
+- **Reference:** [Mario Paint Disassembly](https://github.com/Yoshifanatic1/Mario-Paint-Disassembly)
+  by Yoshifanatic1 (GPL-3.0, not in this repository).
+
+This is an unofficial fan project. It is not affiliated with Nintendo, and
+Nintendo does not endorse it.

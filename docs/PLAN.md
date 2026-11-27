@@ -2,7 +2,7 @@
 
 A native port of SNES *Mario Paint* to the **New 3DS / New 2DS XL** (Old 3DS is
 out of scope for now), with the stylus replacing the SNES Mouse. The repository
-holds no Nintendo data: the user's ROM (Japan/USA, CRC32 `38C9626C`) supplies
+holds no ROM data: the user's ROM (Japan/USA, CRC32 `38C9626C`) supplies
 assets at runtime and code at build time.
 
 ## Architecture
@@ -49,9 +49,11 @@ bottom screen shows the SNES picture 1:1 at (32, 8).
 
 **3DS interface** (`src/platform/ui.c`, platform independent; desktop `--ui`).
 Bottom screen: the picture at 1:1, LINES/DOTS and ZOOM buttons on the left,
-and a SAVE PHOTO button (the JPEG encoder in
+SAVE STATE (five slots, LakeSnes `snes_saveState`, files tagged "MPST" with the
+ROM's CRC32) and SAVE PHOTO on the right (swapped in left-handed mode). SAVE
+PHOTO: the JPEG encoder in
 `src/platform/jpeg.c` writes `DCIM/100NIN03/HNI_####.JPG` with Exif
-Make/Model, encoded on a low-priority thread). In the music composer
+Make/Model. In the music composer
 (screen 11) it is SAVE SONG: it clicks the composer's PLAY (and STOP first if
 a song is playing), records the sound output while $0EB2 (playing) is set plus
 one second, and writes `songs/SONG_####.WAV` and `sdmc:/Music/Mario
@@ -72,10 +74,24 @@ read at $00:9C2F, only ever cleared): each frame it draws a line from the
 previous position with the line tool's routine. On the SNES that is too slow
 (about 0.4 frames per stamp; the game falls behind and drops strokes), and each
 stroke also starts with an 8-frame canvas copy to the undo buffer. The runtime
-sets the flag (`rt_setStrokeMode`) and two hand ports (`src/game/draw.c`) run
-the original line routine (for freehand calls only) and the undo copy with
-emulated time stopped (`rt_callFrozen`): the same WRAM result, instantly. On the
-3DS, holding L or R gives the original dotted strokes. Desktop: `--strokes=`.
+sets the flag (`rt_setStrokeMode`), and hand ports (`src/game/draw.c`) take
+over the slow parts:
+
+- $00:AF5A (the line routine; freehand calls only, return address $AB21)
+  stamps the brush along the segment with emulated time stopped
+  (`rt_callFrozen`). Stamps are spaced to suit the brush (1 pixel for the
+  pencil up to 4 for the Mario brush, wider on very fast segments, at most
+  half the brush). Stamping every pixel, as the original does, is mostly
+  overdraw, and with the large brush it dropped frames on hardware. The line
+  tool and shapes still run the original with its timing.
+- $00:8B03 (the undo copy) runs with time stopped: the same WRAM result,
+  instantly.
+- $00:B051 (one stamp; freehand calls, return address $AAF9): in dotted mode
+  (L/R held, or DOTS) it skips stamps that would touch the previous dot, so
+  strokes are dotted at any speed. The original leaves gaps only when the
+  cursor moves faster than the brush size per frame.
+
+Desktop: `--strokes=`.
 
 ## Correctness
 
@@ -102,18 +118,25 @@ bulk cycle stepping is bit-exact.
 2. ~~Code generator, hybrid runtime, tracer, scripted input~~
 3. ~~3DS frontend: bottom-screen video, touch, NDSP audio, SD save~~
 4. ~~Performance: scanline PPU, bulk cycle stepping~~ (desktop: about 1,700 fps on the canvas tour)
-5. On-device testing: boots on New 3DS (CIA and 3dsx). First result: 22 ms
+5. ~~On-device testing~~: boots on New 3DS (CIA and 3dsx). First result: 22 ms
    per frame, distorted sound, yellow tint (wrong byte order, fixed). Then:
    render thread on core 2, faster scanline renderer, lazy APU timers, DSP
    without divisions, fixed-point APU catch-up, large cycle flushes when HDMA
-   is off. Azahar: 44 -> 18 ms per frame. **Next: re-test on hardware.**
+   is off, deadline pacing at 60.0988 Hz. ~~Done~~: on a New 3DS, 60.1 fps at
+   about 8.4 ms per frame; quitting takes about 80 ms (only changed files are
+   written). Confirmed on hardware: no tearing or moving bands on the
+   interface (both screens are composed off-screen and copied in one go),
+   Circle Pad look-around, save states, and the HOME Menu details.
 6. ~~Coverage: scripts for every mode~~, static jump tables, resume entries,
    PHP/PLP tracking. Remaining: hand ports for key routines (input, cursor,
    brush) replacing generated ones over time, for readability and touch-specific
    behaviour.
-7. ~~3DS polish~~: top screen, connected strokes, photo/song export, save
-   states, START menu with settings and about, ZL/ZR/C-stick, left-handed mode,
-   safe saves and APT hooks, ROM check, art from the ROM.
+7. ~~3DS polish~~: top screen, connected and dotted strokes, photo export
+   (JPEG for the Camera album), song export (WAV and MP3), save states, START
+   menu with settings and about, ZL/ZR undo, C-stick and Circle Pad
+   look-around, left-handed mode, safe saves and APT hooks, ROM check, icon
+   and jingle from the ROM, banner from the Logopedia logo, HOME Menu details
+   (title and description "Mario Paint", no publisher).
 8. ~~One-step build kit~~ (`tools/build_cia.sh`): ROM in, CIA out; tested
    from a fresh clone.
 
@@ -121,5 +144,9 @@ bulk cycle stepping is bit-exact.
 
 - Native code timing is approximate: events near loading transitions can shift
   by a frame, and the title demos drift.
-- Touch input bypasses mouse acceleration; fast strokes draw dots, as a fast
-  mouse does on the original.
+- Touch input bypasses mouse acceleration.
+- Freehand strokes are connected by default (the game's unused $09D4 mode, run
+  with time stopped), where the original leaves dots on fast strokes. The
+  dotted mode keeps gaps at any speed.
+- The boot splash is makerom's homebrew splash: the HOME Menu checks an HMAC
+  over the splash file, keyed with a secret in its own code.

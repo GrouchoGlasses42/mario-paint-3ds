@@ -6,8 +6,9 @@
               the undo dog; also glove, paintball, mushroom, star, flower,
               gameboy, dog, cat, plane, car, heart)
   banner.wav  the opening of the title music (2.9 s, faded out)
-  banner.png  only if res/3ds/local/logo.png (or .webp/.jpg, converted with
-              sips on macOS) exists (see make_banner.py)
+  banner.png  from res/3ds/local/logo.png (or .webp/.jpg, converted with
+              sips on macOS) if present, else from res/3ds/logo.png (the
+              Japanese logo from Logopedia, see make_banner.py)
 
 Makefile.3ds uses these when present, else the original art in res/3ds.
 
@@ -143,6 +144,8 @@ def main():
             if os.path.exists(other):
                 subprocess.run(['sips', '-s', 'format', 'png', other, '--out', logo], check=True, capture_output=True)
                 break
+    if not os.path.exists(logo):
+        logo = os.path.join(ROOT, 'res', '3ds', 'logo.png')  # the tracked logo (Logopedia)
     if os.path.exists(logo):
         banner = os.path.join(OUT, 'banner.png')
         subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'make_banner.py'), logo, banner], check=True)
