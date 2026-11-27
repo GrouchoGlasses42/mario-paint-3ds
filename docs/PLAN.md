@@ -138,7 +138,8 @@ bulk cycle stepping is bit-exact.
    about 8.4 ms per frame; quitting takes about 80 ms (only changed files are
    written). Confirmed on hardware: no tearing or moving bands on the
    interface (both screens are composed off-screen and copied in one go),
-   Circle Pad look-around, save states, and the HOME Menu details.
+   Circle Pad look-around, save states, the HOME Menu details, and switching
+  stroke style mid-stroke.
 6. ~~Coverage: scripts for every mode~~, static jump tables, resume entries,
    PHP/PLP tracking. Remaining: hand ports for key routines (input, cursor,
    brush) replacing generated ones over time, for readability and touch-specific
