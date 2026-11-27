@@ -44,8 +44,7 @@ frames. Desktop `--render-thread` screenshots are identical to inline ones
 emulation side evaluates those lazily when read.
 
 **ROM.** `tools/build_cia.sh` packs the ROM into the RomFS of the CIA and the
-3dsx (`make ROM=...`); the app reads `romfs:/rom.sfc` first (it matches the
-generated code), else `sdmc:/3ds/mariopaint/rom.sfc`.
+3dsx (`make ROM=...`), so it always matches the generated code.
 
 **Input (touch).** At each frame boundary the stylus position is written to the
 game's cursor variables ($04DC/$04DE) and touch maps to the left button. The

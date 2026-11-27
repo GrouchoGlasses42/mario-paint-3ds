@@ -98,10 +98,10 @@ ignores the `res/3ds/local/` folder.
 ### Build by hand
 
 ```
-tools/gen/gen.sh rom.sfc                   # native code (the desktop build is necessary)
-python3 tools/make_rom_assets.py rom.sfc   # icon, jingle and banner, into res/3ds/local
-make -f Makefile.3ds ROM=rom.sfc           # makes mariopaint.3dsx, with the ROM in it
-make -f Makefile.3ds cia ROM=rom.sfc       # makes mariopaint.cia (makerom and bannertool on PATH or in .tools/)
+tools/gen/gen.sh "Mario Paint (Japan, USA).sfc"                 # native code (the desktop build is necessary)
+python3 tools/make_rom_assets.py "Mario Paint (Japan, USA).sfc" # icon, jingle and banner, into res/3ds/local
+make -f Makefile.3ds ROM="Mario Paint (Japan, USA).sfc"         # makes mariopaint.3dsx, with the ROM in it
+make -f Makefile.3ds cia ROM="Mario Paint (Japan, USA).sfc"     # makes mariopaint.cia (makerom and bannertool on PATH or in .tools/)
 ```
 
 ## Use the 3DS version
@@ -171,7 +171,6 @@ All the files are in `sdmc:/3ds/mariopaint/`.
 
 | File | Content |
 |---|---|
-| `rom.sfc` | Your ROM dump. This file is necessary only if the app does not contain the ROM (a build without `ROM=`). |
 | `mariopaint.srm` | The battery save. |
 | `slot1.state` to `slot5.state` | The save states. |
 | `slot1.thm` to `slot5.thm` | The thumbnails of the save states. |
@@ -187,9 +186,6 @@ Each save state contains the CRC32 of the ROM. The software does not load a
 state from a different ROM or a different state format.
 
 When you report a problem, include `log.txt`.
-
-A build with generated code starts only with the ROM that it was made from.
-`gen/` contains the CRC32 of that ROM.
 
 ### Test mode
 
