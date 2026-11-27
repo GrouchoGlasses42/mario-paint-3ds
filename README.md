@@ -82,6 +82,8 @@ built in `.tools/`:
 git clone --depth 1 https://github.com/3DSGuy/Project_CTR .tools/Project_CTR
 make -C .tools/Project_CTR/makerom deps && make -C .tools/Project_CTR/makerom
 git clone --depth 1 https://github.com/carstene1ns/3ds-bannertool .tools/3ds-bannertool
+# clang rejects one line of it (an initialised variable-length array):
+sed -i '' 's/u8 pad\[padLength\] = {0};/u8 pad[4] = {0};/' .tools/3ds-bannertool/source/3ds/lz11.cpp
 cmake -S .tools/3ds-bannertool -B .tools/3ds-bannertool/build -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build .tools/3ds-bannertool/build
 make -f Makefile.3ds cia    # -> mariopaint.cia
