@@ -15,14 +15,22 @@
 #define RENDER_W 256
 #define RENDER_H 224
 
+// Frame layouts
+enum {
+  RENDER_ROWS = 0,        // RENDER_W x RENDER_H, row-major
+  RENDER_3DS_BOTTOM = 1,  // 3DS bottom framebuffer columns 32..287: 256 columns
+                          // of 240 pixels (bottom to top), picture at y offset 8
+};
+#define RENDER_3DS_COLUMN 240
+
 typedef struct Render Render;
 
 // Start rendering snes's PPU on a thread (core: 3DS core id, ignored on
 // desktop). Call while the emulation is not running. Returns NULL if no
 // thread could be created (the PPU then keeps drawing inline).
-Render* render_start(Snes* snes, int core);
+Render* render_start(Snes* snes, int core, int layout);
 void render_stop(Render* r);
-// The newest completed frame (RGB565, RENDER_W x RENDER_H, row-major), or NULL
+// The newest completed frame (RGB565, in the chosen layout), or NULL
 // if none was completed since the last call. Valid until the next call.
 const uint16_t* render_latest(Render* r);
 // The newest completed frame, even if already returned (tests, screenshots).

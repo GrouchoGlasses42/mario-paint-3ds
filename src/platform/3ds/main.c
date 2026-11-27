@@ -33,7 +33,7 @@
 
 #define AUDIO_RATE 32000
 #define AUDIO_BUFS 4
-#define AUDIO_FRAME 536  // max samples per 3DS frame (32000 / 59.83 = 534.9 on average)
+#define AUDIO_FRAME 536  // max samples per frame (532.5 on average at 60.1 frames/s)
 
 // Log file (overwritten each launch): startup steps and a status line per
 // second, so problems can be reported even when the screen is unreadable.
@@ -91,18 +91,11 @@ static void blitFrame(Ppu* ppu) {
   }
 }
 
-// RGB565 frame from the render thread, rotated in 8x8 blocks (cache friendly).
-static void blit565(const uint16_t* src) {
+// Frame from the render thread, already in framebuffer layout: columns
+// 32..287 of the bottom screen are one contiguous block.
+static void showFrame(const uint16_t* f) {
   u16* fb = (u16*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
-  for(int by = 0; by < SCREEN_H; by += 8) {
-    for(int bx = 0; bx < SCREEN_W; bx += 8) {
-      for(int y = by; y < by + 8; y++) {
-        const uint16_t* s = src + y * SCREEN_W + bx;
-        u16* d = fb + (OFS_X + bx) * 240 + (239 - (y + OFS_Y));
-        for(int x = 0; x < 8; x++) d[x * 240] = s[x];
-      }
-    }
-  }
+  memcpy(fb + OFS_X * 240, f, RENDER_W * RENDER_3DS_COLUMN * sizeof(u16));
 }
 
 static void clearBottom(void) {
@@ -153,7 +146,8 @@ static void audioFrame(Snes* snes) {
     else queued++;
   }
   if(freeBuf < 0) return;  // fully queued: drop this frame's audio
-  int n = queued >= 3 ? 533 : queued <= 1 ? 536 : 535;
+  // 32000 Hz at 60.0988 frames/s = 532.5 samples per frame
+  int n = queued >= 3 ? 529 : queued <= 1 ? 536 : 532;
   int16_t* buf = (int16_t*) waveBufs[freeBuf].data_vaddr;
   snes_setSamples(snes, buf, n);
   waveBufs[freeBuf].nsamples = n;
@@ -223,10 +217,10 @@ int main(int argc, char** argv) {
   // Draw on another core: core 2 (New 3DS), else core 1 (system core, needs
   // a CPU time allowance), else inline on this core.
   const char* renderWhere = "core 2";
-  Render* render = render_start(rt->snes, 2);
+  Render* render = render_start(rt->snes, 2, RENDER_3DS_BOTTOM);
   if(!render) {
     APT_SetAppCpuTimeLimit(80);
-    render = render_start(rt->snes, 1);
+    render = render_start(rt->snes, 1, RENDER_3DS_BOTTOM);
     renderWhere = "core 1";
   }
   if(!render) renderWhere = "inline";
@@ -243,6 +237,10 @@ int main(int argc, char** argv) {
   // skip drawing the next one (at most 2 in a row) so the game and the sound
   // keep full speed.
   const u64 frameBudget = SYSCLOCK_ARM11 / 60;
+  // Pace to the SNES frame rate (60.0988 Hz) with a deadline: a slow frame is
+  // made up by not sleeping after the next ones, instead of losing a vblank.
+  const double framePeriod = SYSCLOCK_ARM11 / 60.0988;
+  double deadline = (double) svcGetSystemTick();
   int skipRun = 0;
   bool skipNext = false;
   while(aptMainLoop()) {
@@ -267,7 +265,7 @@ int main(int argc, char** argv) {
       rt_runFrame(rt);
       const uint16_t* f = render_latest(render);  // newest finished frame, if any
       show = f != NULL;
-      if(show) blit565(f);
+      if(show) showFrame(f);
     } else {
       ppu_skipRender = skipNext;
       rt_runFrame(rt);
@@ -286,7 +284,13 @@ int main(int argc, char** argv) {
     bool slow = spent > frameBudget;
     skipNext = !render && slow && skipRun < 2;
     skipRun = skipNext ? skipRun + 1 : 0;
-    if(!slow) gspWaitForVBlank();  // pace to the display when we have time
+    deadline += framePeriod;
+    double now0 = (double) svcGetSystemTick();
+    if(now0 < deadline) {
+      svcSleepThread((s64) ((deadline - now0) * 1e9 / SYSCLOCK_ARM11));
+    } else if(now0 - deadline > 4 * framePeriod) {
+      deadline = now0;  // far behind (e.g. after the HOME menu): don't race to catch up
+    }
 
     frames++;
     u64 now = svcGetSystemTick();

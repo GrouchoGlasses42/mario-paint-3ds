@@ -264,7 +264,7 @@ int main(int argc, char** argv) {
   if(o.renderThread) {
     if(!o.headless) { fprintf(stderr, "--render-thread needs --headless\n"); return 1; }
     render_noSkip = true;
-    g_render = render_start(main_->snes, 2);
+    g_render = render_start(main_->snes, 2, RENDER_ROWS);
   }
   // Only the live session uses the battery file; replays start clean so they
   // stay reproducible.

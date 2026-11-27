@@ -64,7 +64,9 @@ struct Render {
   int writeIdx;         // buffer being drawn
   int ready;            // completed buffer index | FRESH (atomic)
   int displayIdx;       // buffer held by the frontend
-  uint16_t* bufs[3];
+  uint16_t* bufs[3];     // published frames, in `layout`
+  uint16_t* work;        // the frame being drawn (row-major)
+  int layout;
   uint32_t drawn, skipped;
   bool quit;
   Event wake, drained;
@@ -100,11 +102,35 @@ static void logEntry(void* ctx, uint32_t e) {
   if(type == PPU_LOG_LINE || type == PPU_LOG_VBLANK || (r->w & 1023) == 0) publish(r);
 }
 
+static int bufPixels(int layout) {
+  return layout == RENDER_3DS_BOTTOM ? RENDER_W * RENDER_3DS_COLUMN : RENDER_W * RENDER_H;
+}
+
+// Finished row-major frame -> published buffer in the output layout (the 3DS
+// rotation is done here, on the render core, in 8x8 blocks).
+static void convertFrame(Render* r, uint16_t* dst) {
+  const uint16_t* src = r->work;
+  if(r->layout != RENDER_3DS_BOTTOM) {
+    memcpy(dst, src, RENDER_W * RENDER_H * sizeof(uint16_t));
+    return;
+  }
+  const int top = 8;  // picture rows 0..223 -> framebuffer rows 8..231
+  for(int by = 0; by < RENDER_H; by += 8) {
+    for(int bx = 0; bx < RENDER_W; bx += 8) {
+      for(int y = by; y < by + 8; y++) {
+        const uint16_t* s = src + y * RENDER_W + bx;
+        uint16_t* d = dst + bx * RENDER_3DS_COLUMN + (RENDER_3DS_COLUMN - 1 - (y + top));
+        for(int x = 0; x < 8; x++) d[x * RENDER_3DS_COLUMN] = s[x];
+      }
+    }
+  }
+}
+
 static void frameDone(Render* r) {
   if(r->drawing) {
+    convertFrame(r, r->bufs[r->writeIdx]);
     int prev = __atomic_exchange_n(&r->ready, r->writeIdx | FRESH, __ATOMIC_ACQ_REL);
     r->writeIdx = prev & 3;
-    r->ppu->out565 = r->bufs[r->writeIdx];
     r->drawn++;
   } else {
     r->skipped++;
@@ -167,11 +193,13 @@ static void* threadEntry(void* arg) {
 }
 #endif
 
-Render* render_start(Snes* snes, int core) {
+Render* render_start(Snes* snes, int core, int layout) {
   Render* r = calloc(1, sizeof(Render));
   r->src = snes->ppu;
   r->log = malloc(LOG_SIZE * sizeof(uint32_t));
-  for(int i = 0; i < 3; i++) r->bufs[i] = calloc(RENDER_W * RENDER_H, sizeof(uint16_t));
+  r->layout = layout;
+  for(int i = 0; i < 3; i++) r->bufs[i] = calloc(bufPixels(layout), sizeof(uint16_t));  // margins stay black
+  r->work = calloc(RENDER_W * RENDER_H, sizeof(uint16_t));
   r->ppu = malloc(sizeof(Ppu));
   memcpy(r->ppu, snes->ppu, sizeof(Ppu));
   r->ppu->logFn = NULL;
@@ -180,7 +208,7 @@ Render* render_start(Snes* snes, int core) {
   r->writeIdx = 0;
   r->ready = 1;
   r->displayIdx = 2;
-  r->ppu->out565 = r->bufs[0];
+  r->ppu->out565 = r->work;
   r->drawing = true;
   eventInit(&r->wake);
   eventInit(&r->drained);
@@ -197,6 +225,7 @@ Render* render_start(Snes* snes, int core) {
   if(!ok) {
     free(r->ppu);
     for(int i = 0; i < 3; i++) free(r->bufs[i]);
+    free(r->work);
     free(r->log);
     free(r);
     return NULL;
@@ -221,6 +250,7 @@ void render_stop(Render* r) {
 #endif
   free(r->ppu);
   for(int i = 0; i < 3; i++) free(r->bufs[i]);
+  free(r->work);
   free(r->log);
   free(r);
 }
