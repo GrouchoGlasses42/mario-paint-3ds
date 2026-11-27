@@ -26,6 +26,7 @@
 #include "render.h"
 #include "ui.h"
 #include "photo.h"
+#include "wav.h"
 
 #define DIR_PATH "sdmc:/3ds/mariopaint"
 #define SRAM_PATH DIR_PATH "/mariopaint.srm"
@@ -138,21 +139,30 @@ static void audioInit(void) {
   audioOk = true;
 }
 
-static void audioFrame(Snes* snes) {
-  if(!audioOk) return;
+static SongRec songRec;  // SAVE SONG recording
+
+// One frame of sound: to NDSP, and to the song recording while one runs
+// (also without NDSP, or when this frame's audio has to be dropped).
+static void audioFrame(Snes* snes, bool record) {
+  static int16_t spare[AUDIO_FRAME * 2];
+  static unsigned odd;
+  int queued = 0, freeBuf = -1;
+  if(audioOk) {
+    for(int i = 0; i < AUDIO_BUFS; i++) {
+      if(waveBufs[i].status == NDSP_WBUF_DONE) { if(freeBuf < 0) freeBuf = i; }
+      else queued++;
+    }
+  }
+  if(freeBuf < 0 && !record) return;  // no sound out (fully queued, or no NDSP)
   // Keep about two buffers queued: produce slightly fewer samples when the
   // queue fills up and slightly more when it drains (the SNES and the 3DS
-  // display run at slightly different rates).
-  int queued = 0, freeBuf = -1;
-  for(int i = 0; i < AUDIO_BUFS; i++) {
-    if(waveBufs[i].status == NDSP_WBUF_DONE) { if(freeBuf < 0) freeBuf = i; }
-    else queued++;
-  }
-  if(freeBuf < 0) return;  // fully queued: drop this frame's audio
-  // 32000 Hz at 60.0988 frames/s = 532.5 samples per frame
-  int n = queued >= 3 ? 529 : queued <= 1 ? 536 : 532;
-  int16_t* buf = (int16_t*) waveBufs[freeBuf].data_vaddr;
+  // display run at slightly different rates). 32000 Hz at 60.0988 frames/s
+  // = 532.5 samples per frame.
+  int n = !audioOk ? ((++odd & 1) ? 533 : 532) : queued >= 3 ? 529 : queued <= 1 ? 536 : 532;
+  int16_t* buf = freeBuf >= 0 ? (int16_t*) waveBufs[freeBuf].data_vaddr : spare;
   snes_setSamples(snes, buf, n);
+  if(record) songrec_append(&songRec, buf, n);
+  if(freeBuf < 0) return;
   waveBufs[freeBuf].nsamples = n;
   DSP_FlushDataCache(buf, n * 4);
   ndspChnWaveBufAdd(0, &waveBufs[freeBuf]);
@@ -197,38 +207,85 @@ static void saveBmp(const char* path, const u16* fb, int w) {
 // SAVE PHOTO: the JPEG is encoded on a low-priority thread (it uses the main
 // core's idle time between frames), so the game keeps running.
 
+// SAVE SONG: the recording is handed to the same thread and written as
+// sdmc:/3ds/mariopaint/songs/SONG_####.WAV.
+
 static struct {
   volatile int state;  // 0 idle, 1 saving, 2 saved, 3 failed
+  bool song;           // a song (else a photo)
   uint16_t frame[256 * 240];
+  SongRec rec;
   char name[32];
 } saveJob;
 
 static void saveThread(void* arg) {
   (void) arg;
-  bool ok = photo_save("sdmc:", saveJob.frame, saveJob.name, sizeof(saveJob.name));
+  bool ok;
+  if(saveJob.song) {
+    ok = wav_saveSong(DIR_PATH "/songs", &saveJob.rec, AUDIO_RATE, saveJob.name, sizeof(saveJob.name));
+    songrec_free(&saveJob.rec);
+  } else {
+    ok = photo_save("sdmc:", saveJob.frame, saveJob.name, sizeof(saveJob.name));
+  }
   __atomic_store_n(&saveJob.state, ok ? 2 : 3, __ATOMIC_SEQ_CST);
+}
+
+static void startSaveThread(void) {
+  s32 prio = 0x30;
+  svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+  if(!threadCreate(saveThread, NULL, 64 * 1024, prio + 8 > 0x3F ? 0x3F : prio + 8, -2, true)) {
+    if(saveJob.song) songrec_free(&saveJob.rec);
+    saveJob.state = 3;
+  }
 }
 
 static void requestSave(void* ctx, const uint16_t* frame) {
   Ui* ui = ctx;
   if(saveJob.state != 0) return;
   memcpy(saveJob.frame, frame, sizeof(saveJob.frame));
+  saveJob.song = false;
   saveJob.state = 1;
   ui->saving = true;
-  s32 prio = 0x30;
-  svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-  if(!threadCreate(saveThread, NULL, 64 * 1024, prio + 8 > 0x3F ? 0x3F : prio + 8, -2, true)) saveJob.state = 3;
+  startSaveThread();
 }
+
+static SongRec pendingSong;  // a finished recording waiting for the save thread
+
+static void startPendingSong(Ui* ui) {
+  if(!pendingSong.frames || saveJob.state != 0) return;
+  saveJob.rec = pendingSong;  // hand the recording over
+  memset(&pendingSong, 0, sizeof(pendingSong));
+  saveJob.song = true;
+  saveJob.state = 1;
+  ui->saving = true;
+  startSaveThread();
+}
+
+static void saveSong(Ui* ui) {
+  logf_("song recorded: %u samples%s\n", (unsigned) songRec.frames, songRec.oom ? " (out of memory)" : "");
+  if(!songRec.frames || pendingSong.frames) {
+    ui_message(ui, songRec.frames ? "STILL SAVING..." : "NOTHING RECORDED", 150);
+    songrec_free(&songRec);
+    return;
+  }
+  pendingSong = songRec;
+  memset(&songRec, 0, sizeof(songRec));
+  ui->saving = true;
+  startPendingSong(ui);  // now, or when the current save finishes
+}
+
+static void startPendingSong(Ui* ui);
 
 static void pollSave(Ui* ui) {
   int st = __atomic_load_n(&saveJob.state, __ATOMIC_SEQ_CST);
+  if(st == 0) startPendingSong(ui);
   if(st < 2) return;
   char msg[48];
   if(st == 2) snprintf(msg, sizeof(msg), "SAVED %s", saveJob.name);
   else snprintf(msg, sizeof(msg), "SAVE FAILED");
   logf_("%s\n", msg);
   ui_message(ui, msg, 240);
-  ui->saving = false;
+  ui->saving = pendingSong.frames != 0;
   saveJob.state = 0;
 }
 
@@ -354,7 +411,11 @@ int main(int argc, char** argv) {
       show = !skipNext;
       if(show) blitFrame(rt->snes->ppu);
     }
-    audioFrame(rt->snes);
+    audioFrame(rt->snes, ui.recordSong);
+    if(ui.songDone) {
+      ui.songDone = false;
+      saveSong(&ui);
+    }
     u64 spent = svcGetSystemTick() - t0;
     busyTicks += spent;
 
@@ -367,6 +428,8 @@ int main(int argc, char** argv) {
     if(show || top) gfxFlushBuffers();
     if(show) gfxScreenSwapBuffers(GFX_BOTTOM, false);
     if(debugShots && tick == 1500 && cur) requestSave(&ui, cur);  // exercise SAVE PHOTO once
+    if(debugShots && tick == 1800) ui.recordSong = true;            // and a 5-second recording
+    if(debugShots && tick == 2100) { ui.recordSong = false; ui.songDone = true; }
     if(debugShots && top && tick % 600 == 0) {
       char path[64];
       snprintf(path, sizeof(path), DIR_PATH "/shot%u_top.bmp", tick / 600);
@@ -408,7 +471,14 @@ int main(int argc, char** argv) {
     }
   }
 
-  while(__atomic_load_n(&saveJob.state, __ATOMIC_SEQ_CST) == 1) svcSleepThread(10000000);  // let a save finish
+  // let saves finish (including a queued song)
+  for(;;) {
+    int st = __atomic_load_n(&saveJob.state, __ATOMIC_SEQ_CST);
+    if(st == 1) { svcSleepThread(10000000); continue; }
+    if(st >= 2) { pollSave(&ui); continue; }
+    if(pendingSong.frames) { startPendingSong(&ui); continue; }
+    break;
+  }
   logf_("exit\n");
   render_stop(render);
   saveSram(rt->snes);

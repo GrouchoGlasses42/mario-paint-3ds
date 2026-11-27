@@ -44,6 +44,7 @@
 #include "render.h"
 #include "ui.h"
 #include "photo.h"
+#include "wav.h"
 #include "script.h"
 #include "trace.h"
 #include "ppu.h"
@@ -477,6 +478,27 @@ int main(int argc, char** argv) {
       applyInput(main_, &fr);
     }
     rt_runFrame(main_);
+    if(o.ui) {
+      // SAVE SONG: collect the sound output (32000 Hz: 532.5 samples a frame)
+      static SongRec rec;
+      static int16_t samples[540 * 2];
+      if(g_ui.recordSong) {
+        int n = (frame & 1) ? 533 : 532;
+        snes_setSamples(main_->snes, samples, n);
+        songrec_append(&rec, samples, n);
+      }
+      if(g_ui.songDone) {
+        g_ui.songDone = false;
+        char dir[512], name[32], msg[48];
+        snprintf(dir, sizeof(dir), "%s/songs", o.out);
+        mkdir(o.out, 0755);
+        bool ok = wav_saveSong(dir, &rec, 32000, name, sizeof(name));
+        snprintf(msg, sizeof(msg), ok ? "SAVED %s" : "SONG SAVE FAILED", name);
+        printf("[ui] %s (%.1f s)\n", msg, rec.frames / 32000.0);
+        ui_message(&g_ui, msg, 180);
+        songrec_free(&rec);
+      }
+    }
     if(ref) {
       applyInput(ref, &fr);
       rt_runFrame(ref);

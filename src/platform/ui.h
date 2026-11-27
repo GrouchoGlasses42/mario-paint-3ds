@@ -2,9 +2,10 @@
 // build can drive and screenshot it).
 //
 // Bottom screen (320x240): the SNES picture at 1:1 in the middle (32, 8), and
-// a SAVE button in the right-hand strip (saves the picture as a photo). The
-// rest of the strips belongs to the game: touches there reach the picture
-// edge.
+// a SAVE button in the right-hand strip: SAVE PHOTO saves the picture as a
+// photo; in the music composer it is SAVE SONG, which plays the song from the
+// start (with the game's PLAY button) and records it as a WAV file. The rest
+// of the strips belongs to the game: touches there reach the picture edge.
 //
 // Top screen (400x240): a magnified view around the cursor, and a panel with
 // the current tool, colours, stroke style and status.
@@ -27,6 +28,9 @@
 
 enum { UI_KEY_DOTTED = 1, UI_KEY_RIGHT = 2 };  // held keys (3DS: L/R, D-pad/ABXY)
 
+typedef struct UiClick { uint8_t x, y, left; } UiClick;
+enum { UI_SONG_IDLE, UI_SONG_STARTING, UI_SONG_RECORDING, UI_SONG_TAIL };
+
 typedef struct Ui {
   bool wasDown;
   int region;          // of the current touch: game, save button
@@ -39,6 +43,14 @@ typedef struct Ui {
   void (*save)(void* ctx, const uint16_t* frame);
   void* saveCtx;
   bool saving;         // set by the frontend while a save is in progress
+  // SAVE SONG: while `recordSong` is set, the frontend appends each frame's
+  // sound output to the recording; when `songDone` is set it writes the WAV
+  // file (and clears the flag)
+  int songState, songFrames;
+  bool recordSong, songDone;
+  // clicks injected on game buttons (PLAY/STOP)
+  UiClick macro[24];
+  int macroLen, macroPos;
   int pressFlash;
   char message[40];
   int messageFrames;

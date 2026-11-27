@@ -10,6 +10,13 @@
 #define G_TOOL 0x04D0     // byte: 0-2 pencil/brushes, 3 Mario brush, 4 spray, 5 fill, 6 stamp, 7 eraser, 8 shapes
 #define G_COLOUR 0x04D1   // byte: palette index 0-14 (red ... white)
 #define G_ERASER 0x1992   // word: eraser selected
+#define G_PLAYING 0x0EB2  // byte: music composer is playing (cleared at the end of the song)
+#define SCREEN_COMPOSER 11
+#define PLAY_X 59         // composer buttons
+#define STOP_X 29
+#define PLAYBAR_Y 176
+#define SONG_TAIL 60      // frames recorded after the song ends (notes ring out)
+#define SONG_MAX (60 * 60 * 5)
 
 static const char* toolNames[9] = { "PENCIL", "BRUSH M", "BRUSH L", "MARIO", "SPRAY", "FILL", "STAMP", "ERASER", "SHAPES" };
 
@@ -35,6 +42,71 @@ static uint16_t frameAt(const uint16_t* frame, int x, int y) {
 #define SAVE_Y 84
 #define SAVE_H 72
 enum { R_NONE, R_GAME, R_SAVE };
+
+static bool inComposer(Runtime* rt) { return gameScreen(rt) == SCREEN_COMPOSER; }
+static bool songPlaying(Runtime* rt) { return rt->snes->ram[G_PLAYING] != 0; }
+
+static void addClick(Ui* ui, int x, int y) {
+  // as a script tap: place the cursor, press for 3 frames, release for 4;
+  // then put the cursor back where it was
+  static const uint8_t pattern[] = { 0, 0, 1, 1, 1, 0, 0, 0, 0 };
+  int rx = ui->cursorX, ry = ui->cursorY;
+  for(unsigned i = 0; i < sizeof(pattern) && ui->macroLen < 23; i++)
+    ui->macro[ui->macroLen++] = (UiClick) { (uint8_t) x, (uint8_t) y, pattern[i] };
+  ui->macro[ui->macroLen++] = (UiClick) { (uint8_t) rx, (uint8_t) ry, 0 };
+}
+
+static void songButton(Ui* ui, Runtime* rt) {
+  if(ui->songState != UI_SONG_IDLE) {  // pressed again: stop recording now
+    if(ui->songState == UI_SONG_STARTING) {
+      ui->songState = UI_SONG_IDLE;
+      ui->recordSong = false;
+      ui_message(ui, "RECORDING CANCELLED", 120);
+    } else {
+      ui->songState = UI_SONG_IDLE;
+      ui->recordSong = false;
+      ui->songDone = true;
+    }
+    return;
+  }
+  if(ui->saving) { ui_message(ui, "STILL SAVING...", 90); return; }
+  if(songPlaying(rt)) addClick(ui, STOP_X, PLAYBAR_Y);  // restart from the beginning
+  addClick(ui, PLAY_X, PLAYBAR_Y);
+  ui->songState = UI_SONG_STARTING;
+  ui->songFrames = 0;
+  ui_message(ui, "STARTING SONG...", 120);
+}
+
+// recording follows the game's play flag
+static void songStep(Ui* ui, Runtime* rt) {
+  if(ui->songState == UI_SONG_IDLE) return;
+  ui->songFrames++;
+  bool playing = songPlaying(rt);
+  switch(ui->songState) {
+    case UI_SONG_STARTING:
+      if(playing && !ui->macroLen) {
+        ui->songState = UI_SONG_RECORDING;
+        ui->songFrames = 0;
+        ui->recordSong = true;
+      } else if(ui->songFrames > 120) {
+        ui->songState = UI_SONG_IDLE;
+        ui_message(ui, "SONG DID NOT START", 150);
+      }
+      break;
+    case UI_SONG_RECORDING:
+      if(!playing || !inComposer(rt)) { ui->songState = UI_SONG_TAIL; ui->songFrames = 0; }
+      else if(ui->songFrames >= SONG_MAX) { ui->songState = UI_SONG_IDLE; ui->recordSong = false; ui->songDone = true; }
+      break;
+    case UI_SONG_TAIL:
+      if(ui->songFrames >= SONG_TAIL) { ui->songState = UI_SONG_IDLE; ui->recordSong = false; ui->songDone = true; }
+      break;
+  }
+  if(ui->songState == UI_SONG_RECORDING && ui->songFrames % 60 == 0) {
+    char msg[40];
+    snprintf(msg, sizeof(msg), "RECORDING SONG %dS", ui->songFrames / 60);
+    ui_message(ui, msg, 70);
+  }
+}
 
 static bool onSave(int x, int y) { return x >= SAVE_X && y >= SAVE_Y && y < SAVE_Y + SAVE_H; }
 
@@ -69,12 +141,14 @@ void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, c
 
   bool down = touching && !ui->wasDown;
   ui->wasDown = touching;
+  songStep(ui, rt);
   if(!touching) ui->region = R_NONE;
   else if(down) {
     if(onSave(x, y)) {
       ui->region = R_SAVE;
       ui->pressFlash = 8;
-      if(ui->saving) ui_message(ui, "STILL SAVING...", 90);
+      if(inComposer(rt) || ui->songState != UI_SONG_IDLE) songButton(ui, rt);
+      else if(ui->saving) ui_message(ui, "STILL SAVING...", 90);
       else if(!frame) ui_message(ui, "NOTHING TO SAVE YET", 90);
       else if(ui->save) ui->save(ui->saveCtx, frame);
     } else {
@@ -82,6 +156,12 @@ void ui_frame(Ui* ui, Runtime* rt, bool touching, int x, int y, unsigned keys, c
     }
   }
 
+  if(ui->macroLen) {  // an injected click on a game button
+    UiClick k = ui->macro[ui->macroPos++];
+    if(ui->macroPos >= ui->macroLen) ui->macroLen = ui->macroPos = 0;
+    rt_setInput(rt, k.x, k.y, true, k.left, false, 0);
+    return;
+  }
   if(ui->region == R_GAME) {
     bool right = keys & UI_KEY_RIGHT;
     int gx = x - UI_GAME_X, gy = y - UI_GAME_Y;
@@ -137,11 +217,33 @@ static void drawTextCentred(uint16_t* fb, int w, int cx, int y, const char* t, u
   drawText(fb, w, cx - textWidth(t, s) / 2, y, t, c, s);
 }
 
+#define C_REC RGB(224, 48, 48)
+
+static void drawSongButton(Ui* ui, uint16_t* fb, int w) {
+  bool rec = ui->songState != UI_SONG_IDLE;
+  uint16_t bg = ui->pressFlash ? C_FLASH : rec ? C_REC : ui->saving ? C_ACTIVE : C_BUTTON;
+  uint16_t fg = ui->saving && !rec ? C_DARK : C_TEXT;
+  fillRect(fb, w, SAVE_X + 2, SAVE_Y + 2, STRIP_W - 4, SAVE_H - 4, bg);
+  int cx = SAVE_X + STRIP_W / 2;
+  if(rec) {
+    fillRect(fb, w, cx - 4, SAVE_Y + 14, 9, 9, fg);  // stop square
+    drawTextCentred(fb, w, cx, SAVE_Y + 36, "REC", fg, 1);
+    drawTextCentred(fb, w, cx, SAVE_Y + 48, "STOP", fg, 1);
+    return;
+  }
+  // a note: head and stem
+  fillRect(fb, w, cx - 5, SAVE_Y + 20, 6, 5, fg);
+  fillRect(fb, w, cx, SAVE_Y + 10, 2, 13, fg);
+  fillRect(fb, w, cx + 2, SAVE_Y + 10, 4, 2, fg);
+  drawTextCentred(fb, w, cx, SAVE_Y + 36, "SAVE", fg, 1);
+  drawTextCentred(fb, w, cx, SAVE_Y + 48, ui->saving ? "..." : "SONG", fg, 1);
+}
+
 void ui_drawBottom(Ui* ui, Runtime* rt, uint16_t* fb) {
-  (void) rt;
   const int w = UI_BOT_W;
   fillRect(fb, w, 0, 0, STRIP_W, UI_H, C_BG);
   fillRect(fb, w, SAVE_X, 0, STRIP_W, UI_H, C_BG);
+  if(inComposer(rt) || ui->songState != UI_SONG_IDLE) { drawSongButton(ui, fb, w); return; }
   uint16_t bg = ui->pressFlash ? C_FLASH : ui->saving ? C_ACTIVE : C_BUTTON;
   uint16_t fg = ui->saving ? C_DARK : C_TEXT;
   fillRect(fb, w, SAVE_X + 2, SAVE_Y + 2, STRIP_W - 4, SAVE_H - 4, bg);

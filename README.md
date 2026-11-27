@@ -100,15 +100,23 @@ Controls: stylus = cursor and left button, drawing connected strokes; hold L or
 R = dotted strokes (how the original draws when the mouse moves fast); hold the
 D-pad or A/B/X/Y while touching = right button; START + SELECT = save and quit.
 
-The bottom screen keeps the picture at 1:1. The SAVE PHOTO button in the right
-strip saves the picture as a photo (`sdmc:/DCIM/100NIN03/HNI_####.JPG`, 640x480
-with the picture at 2x), for the 3DS Camera app's album. The rest of the side
-strips belongs to the game, so the canvas edges are easy to reach.
+The bottom screen keeps the picture at 1:1. The button in the right strip:
+
+- **SAVE PHOTO** saves the picture as a photo (`sdmc:/DCIM/100NIN03/HNI_####.JPG`,
+  640x480 with the picture at 2x), for the 3DS Camera app's album.
+- In the music composer it becomes **SAVE SONG**: it plays the song from the
+  start (pressing the game's PLAY) and records it until it ends, plus a second
+  for the last notes, as `sdmc:/3ds/mariopaint/songs/SONG_####.WAV` (32 kHz,
+  16-bit stereo). Press it again (REC/STOP) to stop early, e.g. with LOOP on.
+
+The rest of the side strips belongs to the game, so the canvas edges are easy
+to reach.
 
 The top screen shows a magnified view around the cursor, the current tool and
 colours, stroke style (it turns yellow while L/R is held) and fps. With
 `sdmc:/3ds/mariopaint/debug-shots` present, both screens are saved as BMP files
-every 10 seconds and one photo is saved automatically (emulator testing). The top screen shows fps and frame time.
+every 10 seconds, and one photo and a 5-second recording are saved
+automatically (emulator testing). The top screen shows fps and frame time.
 Each launch writes `sdmc:/3ds/mariopaint/log.txt` (startup steps, then fps
 once per second): include it when reporting a problem.
 
