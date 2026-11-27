@@ -24,6 +24,11 @@ AccessControlInfo:
   UseExtSaveData                : false
   FileSystemAccess:
    - DirectSdmc
+  IORegisterMapping:
+   - 1ff50000-1ff57fff  # DSP shared memory (NDSP audio)
+   - 1ff70000-1ff77fff
+  MemoryMapping:
+   - 1f000000-1f5fffff:r  # VRAM
   MemoryType                    : Application
   SystemMode                    : 64MB
   SystemModeExt                 : 124MB
@@ -133,6 +138,7 @@ AccessControlInfo:
    - dsp::DSP
    - csnd:SND
    - ptm:u
+   - ptm:sysm
    - cfg:u
    - ndm:u
    - ir:rst
