@@ -9,7 +9,7 @@
 // five slots and loaded back exactly, like an emulator's). The rest of the strips belongs to
 // the game: touches there reach the picture edge.
 //
-// Keys: ZL or ZR = undo, C-stick = look
+// Keys: ZL or ZR = undo, C-stick or Circle Pad = look
 // around in the magnified view, START = menu (save slots, settings, about,
 // quit), B = back in menus.
 //
@@ -48,6 +48,7 @@ typedef struct UiInput {
   int x, y;            // bottom-screen coordinates
   unsigned keys;       // UI_KEY_*
   int cstickX, cstickY;  // -156..156 (0 = centre)
+  int circleX, circleY;  // Circle Pad, same range
 } UiInput;
 
 typedef struct UiClick { uint8_t x, y, left; } UiClick;

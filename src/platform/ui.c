@@ -287,10 +287,15 @@ void ui_frame(Ui* ui, Runtime* rt, const UiInput* in, const uint16_t* frame) {
     if(ui->toolBar) addClick(ui, UNDO_X_MAIN, ICON_Y);
     else if(gameScreen(rt) == 1) addClick(ui, UNDO_X_SHAPES, ICON_Y);
   }
-  // C-stick: look around in the magnified view
+  // C-stick or Circle Pad: look around in the magnified view
   int dz = 24;
-  if(in->cstickX > dz || in->cstickX < -dz) ui->panX += in->cstickX / 32;
-  if(in->cstickY > dz || in->cstickY < -dz) ui->panY -= in->cstickY / 32;
+  int sx = in->cstickX + in->circleX, sy = in->cstickY + in->circleY;
+  if(sx > 156) sx = 156;
+  if(sx < -156) sx = -156;
+  if(sy > 156) sy = 156;
+  if(sy < -156) sy = -156;
+  if(sx > dz || sx < -dz) ui->panX += sx / 32;
+  if(sy > dz || sy < -dz) ui->panY -= sy / 32;
   if(ui->panX < -256) ui->panX = -256;
   if(ui->panX > 256) ui->panX = 256;
   if(ui->panY < -224) ui->panY = -224;
@@ -585,7 +590,7 @@ void ui_drawTop(Ui* ui, Runtime* rt, uint16_t* fb, const uint16_t* frame, const 
   drawText(fb, w, px + 10, y, "L/R: SWAP LINES/DOTS", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 11, "ZL/ZR: UNDO", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 22, "PAD/ABXY+TOUCH: RIGHT", C_TEXT_OFF, 1);
-  drawText(fb, w, px + 10, y + 33, "C-STICK: LOOK AROUND", C_TEXT_OFF, 1);
+  drawText(fb, w, px + 10, y + 33, "STICKS: LOOK AROUND", C_TEXT_OFF, 1);
   drawText(fb, w, px + 10, y + 44, "START: MENU", C_TEXT_OFF, 1);
   if(status && ui->settings->showFps) drawText(fb, w, px + 10, 226, status, C_TEXT_OFF, 1);
 }

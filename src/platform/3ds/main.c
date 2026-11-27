@@ -68,11 +68,16 @@ static void waitForExit(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Video: copy the PPU's line buffer into the bottom framebuffer (RGB565,
-// rotated: the framebuffer is 240 pixels tall per column, column-major).
+// Video. The bottom and top screens are composed off-screen (the picture, then
+// the interface over it) and copied to the framebuffer in one go: the frames
+// are not locked to the display's refresh, so drawing straight into the
+// framebuffer could show a half-drawn interface (moving bands). Layout as the
+// framebuffers: RGB565, column-major, 240 pixels per column.
+static u16 bottomBuf[320 * 240], topBuf[400 * 240];
 
+// Without a render thread: the PPU's line buffer, rotated.
 static void blitFrame(Ppu* ppu) {
-  u16* fb = (u16*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+  u16* fb = bottomBuf;
   for(int y = 0; y < SCREEN_H; y++) {
     int line = ppu->frameInterlace ? y : y + (ppu->evenFrame ? 0 : 239);
     const uint8_t* src = &ppu->pixelBuffer[line * 2048];
@@ -89,8 +94,11 @@ static void blitFrame(Ppu* ppu) {
 // Frame from the render thread, already in framebuffer layout: columns
 // 32..287 of the bottom screen are one contiguous block.
 static void showFrame(const uint16_t* f) {
-  u16* fb = (u16*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
-  memcpy(fb + OFS_X * 240, f, RENDER_W * RENDER_3DS_COLUMN * sizeof(u16));
+  memcpy(bottomBuf + OFS_X * 240, f, RENDER_W * RENDER_3DS_COLUMN * sizeof(u16));
+}
+
+static void presentBottom(void) {
+  memcpy(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL), bottomBuf, sizeof(bottomBuf));
 }
 
 static void clearBottom(void) {
@@ -570,10 +578,13 @@ int main(int argc, char** argv) {
     if(in.touching) hidTouchRead(&tp);
     in.x = tp.px;
     in.y = tp.py;
-    circlePosition cs = { 0, 0 };
+    circlePosition cs = { 0, 0 }, cp = { 0, 0 };
     irrstCstickRead(&cs);
+    hidCircleRead(&cp);
     in.cstickX = cs.dx;
     in.cstickY = cs.dy;
+    in.circleX = cp.dx;
+    in.circleY = cp.dy;
     const u32 rightKeys = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B | KEY_X | KEY_Y;
     in.keys = ((held & (KEY_L | KEY_R)) ? UI_KEY_DOTTED : 0) | ((held & rightKeys) ? UI_KEY_RIGHT : 0) |
               ((held & KEY_START) ? UI_KEY_START : 0) | ((held & KEY_B) ? UI_KEY_B : 0) |
@@ -641,10 +652,14 @@ int main(int argc, char** argv) {
 
     if(show) {
       drawn++;
-      ui_drawBottom(&ui, game.rt, (uint16_t*) gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL));
+      ui_drawBottom(&ui, game.rt, bottomBuf);
+      presentBottom();
     }
     bool top = (++tick & 1) == 0;  // the top screen at 30 Hz
-    if(top) ui_drawTop(&ui, game.rt, (uint16_t*) gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), cur, status);
+    if(top) {
+      ui_drawTop(&ui, game.rt, topBuf, cur, status);
+      memcpy(gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL), topBuf, sizeof(topBuf));
+    }
     if(show || top) gfxFlushBuffers();
     if(show) gfxScreenSwapBuffers(GFX_BOTTOM, false);
     if(debugShots && tick == 1500 && cur) requestSave(&ui, cur);  // exercise SAVE PHOTO once
