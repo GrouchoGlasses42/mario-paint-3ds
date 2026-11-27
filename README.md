@@ -291,3 +291,20 @@ tools/build_disasm.sh "Mario Paint (Japan, USA).sfc"   # the result must be OK (
 
 This is an unofficial fan project. It is not affiliated with Nintendo, and
 Nintendo does not endorse it.
+
+## License
+
+The code and the art of this port are under the
+[BSD Zero Clause License](LICENSE) (0BSD). You can use, copy, change and
+distribute them for all purposes. You do not have to keep a notice.
+
+These files have their own licenses. The 0BSD license does not apply to them:
+
+| Files | License |
+|---|---|
+| `src/snes/` (LakeSnes) | MIT, refer to `src/snes/LICENSE-LakeSnes.txt`. Keep this notice with these files and with builds that contain them. |
+| `src/third_party/shine/` (shine) | GNU LGPL v2, refer to `src/third_party/shine/COPYING`. If you distribute a build, also supply the shine source code (or a link to it), and let users link the build again with a changed shine. |
+| `res/3ds/logo.png`, `docs/images/title.png` | *Mario Paint* artwork. Not covered by a license from this project. |
+
+The 0BSD license also does not apply to the ROM, or to files that you make
+from it: `gen/`, `res/3ds/local/`, `mariopaint.cia` and `mariopaint.3dsx`.
