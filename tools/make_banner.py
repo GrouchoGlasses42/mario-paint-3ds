@@ -4,15 +4,25 @@ art: keep it in res/3ds/local/, which is gitignored).
 
   tools/make_banner.py <logo.png> <banner.png> [--erase x0,y0,x1,y1 ...]
 
-Regions to erase (to transparent) are fractions of the logo's width/height;
-the defaults remove the Japanese characters from the Japanese Mario Paint
-logo. The logo is then trimmed to its visible pixels and scaled to fit
-(smoothly, it is not pixel art).
+Regions to erase are fractions of the logo's width/height. The defaults
+remove the Japanese characters from the Japanese Mario Paint logo (the 1000x166
+image from Logopedia): the katakana are the only blue in the logo, so bluish
+pixels are erased in the lower right, plus a rectangle for the small TM after
+them. The logo is then trimmed to its visible pixels and scaled to fit
+(smoothly, it is not pixel art), on white (or transparent, if the image has an
+alpha channel).
 """
 import struct, sys, zlib
 
-# Japanese Mario Paint logo: regions with the katakana (fractions of the image)
-DEFAULT_ERASE = []
+# Japanese Mario Paint logo: the katakana area (fractions of the image)
+DEFAULT_ERASE = [(0.65, 0.70, 0.965, 1.0),   # below the letters (they end at 68%): katakana and their edges
+                 (0.922, 0.681, 0.962, 0.82)]  # the small TM after them
+# and where bluish pixels (the katakana) are erased
+DEFAULT_ERASE_BLUE = (0.60, 0.66, 1.0, 1.0)
+
+
+def bluish(p):
+    return p[2] - (p[0] + p[1]) // 2 > 12
 
 
 def read_png(path):
@@ -80,12 +90,21 @@ def main():
     if '--erase' in args:
         erase = [tuple(map(float, r.split(','))) for r in args[args.index('--erase') + 1:]]
     w, h, px = read_png(src)
+    opaque = all(p[3] == 255 for p in px)
+    bg = (255, 255, 255, 255) if opaque else (0, 0, 0, 0)  # images without alpha: white background
     for (fx0, fy0, fx1, fy1) in erase:
         for y in range(int(fy0 * h), int(fy1 * h)):
             for x in range(int(fx0 * w), int(fx1 * w)):
-                px[y * w + x] = (0, 0, 0, 0)
-    # trim to visible pixels
-    vis = [(x, y) for y in range(h) for x in range(w) if px[y * w + x][3] > 16]
+                px[y * w + x] = bg
+    if '--erase' not in args:
+        fx0, fy0, fx1, fy1 = DEFAULT_ERASE_BLUE
+        for y in range(int(fy0 * h), int(fy1 * h)):
+            for x in range(int(fx0 * w), int(fx1 * w)):
+                if bluish(px[y * w + x]):
+                    px[y * w + x] = bg
+    # trim to visible pixels (opaque images: everything that is not near white)
+    visible = (lambda p: min(p[:3]) < 235) if opaque else (lambda p: p[3] > 16)
+    vis = [(x, y) for y in range(h) for x in range(w) if visible(px[y * w + x])]
     if not vis:
         sys.exit('the logo is empty after erasing')
     x0, x1 = min(v[0] for v in vis), max(v[0] for v in vis)
@@ -94,7 +113,7 @@ def main():
     BW, BH, M = 256, 128, 8
     s = min((BW - 2 * M) / cw, (BH - 2 * M) / ch)
     tw, th = max(1, int(cw * s)), max(1, int(ch * s))
-    out = [(0, 0, 0, 0)] * (BW * BH)
+    out = [bg] * (BW * BH)
     ox, oy = (BW - tw) // 2, (BH - th) // 2
     for y in range(th):
         for x in range(tw):

@@ -4,7 +4,8 @@
 
   icon.png    the game's glove cursor on white (48x48)
   banner.wav  the opening of the title music (2.9 s, faded out)
-  banner.png  only if res/3ds/local/logo.png exists (see make_banner.py)
+  banner.png  only if res/3ds/local/logo.png (or .webp/.jpg, converted with
+              sips on macOS) exists (see make_banner.py)
 
 Makefile.3ds uses these when present, else the original art in res/3ds.
 
@@ -102,6 +103,13 @@ def main():
         make_icon(sys.argv[1], tmp)
         make_jingle(sys.argv[1], tmp)
     logo = os.path.join(OUT, 'logo.png')
+    if not os.path.exists(logo):
+        # a .webp/.jpg logo (as the image downloads): convert it with sips (macOS)
+        for ext in ('webp', 'jpg', 'jpeg'):
+            other = os.path.join(OUT, 'logo.' + ext)
+            if os.path.exists(other):
+                subprocess.run(['sips', '-s', 'format', 'png', other, '--out', logo], check=True, capture_output=True)
+                break
     if os.path.exists(logo):
         subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'make_banner.py'), logo,
                         os.path.join(OUT, 'banner.png')], check=True)

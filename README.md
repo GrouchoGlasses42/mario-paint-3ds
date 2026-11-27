@@ -79,8 +79,10 @@ makerom and bannertool if needed, and produces `mariopaint.cia` (install with
 FBI) and `mariopaint.3dsx` (Homebrew Launcher). About a minute and a half. The
 files contain code and art made from your ROM: keep them for yourself.
 
-**Banner logo (optional).** Save the Japanese *Mario Paint* logo as
-`res/3ds/local/logo.png` before building, and the banner uses it, with the
+**Banner logo (optional).** Save the Japanese *Mario Paint* logo (the 1000x166
+image from Logopedia) as
+`res/3ds/local/logo.png` (or `.webp`, converted with sips on macOS) before
+building, and the banner uses it, with the
 Japanese characters removed (`tools/make_banner.py`). That folder is
 gitignored. Without it the banner is the original artwork in `res/3ds`.
 
