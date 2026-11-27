@@ -114,7 +114,7 @@ make -f Makefile.3ds cia ROM="Mario Paint (Japan, USA).sfc"     # makes mariopai
 |---|---|
 | Stylus | Moves the cursor and pushes the left button. Draws connected strokes. |
 | L or R (hold) | Changes to the other stroke style while you hold it. The dotted style keeps a gap between the dots at all speeds. |
-| D-pad, A, B, X or Y (hold), with the stylus | Pushes the right button. |
+| D-pad, A, B, X or Y (hold), with the stylus | Pushes the right button. On the canvas, the right button is undo. In the music composer, it removes the last note. |
 | ZL or ZR | Undo (the dog). |
 | C-stick or Circle Pad | Moves the magnified view on the top screen. When you touch the canvas, the view goes back to the cursor. |
 | START | Opens the menu: resume, save states, settings, about, save and quit. |
@@ -285,6 +285,10 @@ tools/build_disasm.sh "Mario Paint (Japan, USA).sfc"   # the result must be OK (
   repository. Thus, you can build the port again with a changed shine.
 - **Font:** [monogram](https://datagoblin.itch.io/monogram) by datagoblin
   (CC0), in `src/platform/font.h`, made with `tools/make_font.py`.
+- **Right click:** the idea of the "Mario Paint - Right Click Patch" from
+  romhacking.net (hack 6509). It switches on the game's hidden right-click
+  mode. The port does not change the ROM: the runtime switches the mode on
+  (`rt_setRightClickMode`).
 - **Logo:** `res/3ds/logo.png`, the Japanese *Mario Paint* logo, from
   [Logopedia](https://logos.fandom.com/wiki/Mario_Paint)
   ([image](https://static.wikia.nocookie.net/logopedia/images/3/30/MarioPaintJapan.png)).

@@ -107,6 +107,8 @@ struct Runtime {
   bool strokeConnected;    // mode of the current stroke
   bool strokeLeft;         // left button at the last input (a stroke in progress)
   bool strokeResync;       // dots -> lines mid-stroke this frame (see mp_00AF5A)
+  bool rightClickMode;     // keep the game's hidden right-click mode on (rt_setRightClickMode)
+  uint32_t enhancedRuns;   // stroke enhancements that did not run the original (rt_noteEnhanced)
   uint32_t yields;     // frames handed to the frontend
 };
 
@@ -154,10 +156,18 @@ enum { STROKE_ORIGINAL = 0, STROKE_CONNECTED, STROKE_DOTTED };
 int rt_saveState(Runtime* rt, uint8_t* buf);   // buf NULL: size needed
 bool rt_loadState(Runtime* rt, uint8_t* buf, int size);
 void rt_setStrokeMode(Runtime* rt, int mode);
+// The game's hidden right-click mode ($099F, normally switched on by clicking
+// both buttons during the title-screen credits; the "Right Click Patch" ROM
+// hack sets it at power-on). While on, the flag is set before every frame.
+#define RIGHT_CLICK_FLAG_ADR 0x099F
+void rt_setRightClickMode(Runtime* rt, bool on);
 bool rt_strokesEnhanced(void);  // current runtime's mode is not STROKE_ORIGINAL
 // The stroke switched from dots back to lines this frame, mid-stroke (or as
 // it ends): the game's previous point for the line is stale. Clears the flag.
 bool rt_takeStrokeResync(void);
+// A hand port did something other than the original on purpose (stroke
+// enhancements): validation does not compare the enclosing call.
+void rt_noteEnhanced(void);
 
 // Native code helpers (also used by hand ports).
 void rt_frameCheck(void);  // at instruction boundaries: hand the frame to the frontend at vblank

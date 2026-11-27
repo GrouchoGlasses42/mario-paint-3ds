@@ -176,6 +176,7 @@ static Render* g_render;  // --render-thread
 // --ui: the 3DS interface, with 3DS-layout buffers
 static Ui g_ui;
 static Settings g_settings;
+static bool g_rightClick;  // the game's right-click mode (--ui)
 static uint16_t g_uiFrame[256 * 240], g_uiTop[UI_TOP_W * UI_H], g_uiBottom[UI_BOT_W * UI_H];
 
 static void uiPicture(Snes* s) {
@@ -356,6 +357,9 @@ int main(int argc, char** argv) {
     g_ui.onOpenSlots = uiOpenSlots;
     ui_fillAbout(&g_ui, " (DESKTOP)", store_crc32(rom, romSize), g_numGenFuncs, __DATE__);
     g_uiRt = main_;
+    // the game's right-click mode, as on the 3DS (MP_RIGHT_CLICK=0: off)
+    g_rightClick = !getenv("MP_RIGHT_CLICK") || atoi(getenv("MP_RIGHT_CLICK"));
+    rt_setRightClickMode(main_, g_rightClick);
   }
   const char* strokes = o.strokes ? o.strokes : o.touch ? "connected" : "original";
   rt_setStrokeMode(main_, !strcmp(strokes, "connected") ? STROKE_CONNECTED
@@ -535,6 +539,7 @@ int main(int argc, char** argv) {
             main_ = rt_create(rom, romSize, true);
             rt_applySettings(main_);
             g_uiRt = main_;
+            rt_setRightClickMode(main_, g_rightClick);
             printf("[ui] state %d %s\n", g_ui.actionSlot, rt_loadState(main_, st, (int) n) ? "loaded" : "NOT loaded");
             free(st);
           } else {

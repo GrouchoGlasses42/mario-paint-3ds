@@ -634,6 +634,7 @@ static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
   uint32_t frame0 = s->frames;
   uint32_t ints0 = c->intCount;
   uint32_t yields0 = rt->yields;
+  uint32_t enhanced0 = rt->enhancedRuns;
   rt->validateDepth++;
   *status = runTarget(s, &t);
   rt_flush();
@@ -644,6 +645,13 @@ static bool dispatchInner(Runtime* rt, uint32_t adr, int* status) {
   if(*status == GEN_NORESUME) {  // nothing ran
     snapFree(&sn);
     return false;
+  }
+  if(rt->enhancedRuns != enhanced0) {
+    // A stroke enhancement ran (spaced stamps, dotted gaps, time stopped):
+    // different from the ROM routine on purpose.
+    t.st->unchecked++;
+    snapFree(&sn);
+    return true;
   }
   if(*status == GEN_BAIL || s->frames != frame0 || c->intCount != ints0 || rt->yields != yields0) {
     // Bailed mid-routine (the interpreter continues from a consistent state),
@@ -819,6 +827,10 @@ void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool rig
   }
   input_mouseButtons(s->input1, left, right);
   s->input2->currentState = pad;
+  if(rt->rightClickMode) {
+    s->ram[RIGHT_CLICK_FLAG_ADR] = 1;
+    s->ram[RIGHT_CLICK_FLAG_ADR + 1] = 0;
+  }
   if(rt->strokeMode != STROKE_ORIGINAL) {
     // The mode follows the request, also mid-stroke. In dotted mode the game
     // does not update the previous point of a connected stroke ($26/$28), so
@@ -834,6 +846,7 @@ void rt_setInput(Runtime* rt, int dx, int dy, bool absolute, bool left, bool rig
 }
 
 void rt_setStrokeMode(Runtime* rt, int mode) { rt->strokeMode = mode; }
+void rt_setRightClickMode(Runtime* rt, bool on) { rt->rightClickMode = on; }
 
 int rt_saveState(Runtime* rt, uint8_t* buf) { return snes_saveState(rt->snes, buf); }
 
@@ -843,6 +856,7 @@ bool rt_loadState(Runtime* rt, uint8_t* buf, int size) {
   return true;
 }
 bool rt_strokesEnhanced(void) { return g_rt && g_rt->strokeMode != STROKE_ORIGINAL; }
+void rt_noteEnhanced(void) { if(g_rt) g_rt->enhancedRuns++; }
 bool rt_takeStrokeResync(void) {
   if(!g_rt || !g_rt->strokeResync) return false;
   g_rt->strokeResync = false;

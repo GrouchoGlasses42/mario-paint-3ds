@@ -402,6 +402,7 @@ static void saveSettings(void) {
 static bool gameStart(uint8_t* state, size_t stateSize) {
   game.rt = rt_create(game.rom, (int) game.romSize, true);
   rt_applySettings(game.rt);
+  rt_setRightClickMode(game.rt, true);  // right-click = undo (the game's hidden mode)
   size_t n;
   uint8_t* sram = store_read(BATTERY_PATH, &n);
   if(sram) { snes_loadBattery(game.rt->snes, sram, (int) n); free(sram); }

@@ -74,6 +74,7 @@ void mp_00AF5A(void) {
     runOriginal(0x00AF5A, false);
     return;
   }
+  rt_noteEnhanced();
   int x0 = (int16_t) DP16(0x3E), y0 = (int16_t) DP16(0x40);
   int x1 = (int16_t) DP16(0x42), y1 = (int16_t) DP16(0x44);
   if(rt_takeStrokeResync()) {
@@ -126,6 +127,7 @@ void mp_00B051(void) {
     int gap = brushSize() * 3 / 2 + 3;
     bool sameStroke = frame - lastFrame <= 2;
     lastFrame = frame;
+    rt_noteEnhanced();
     if(sameStroke && abs(x - lastX) < gap && abs(y - lastY) < gap) return;  // too close to the last dot
     lastX = x;
     lastY = y;
@@ -135,5 +137,6 @@ void mp_00B051(void) {
 
 // $00:8B03 (JSR): copy the canvas to the undo buffer ($7F:A000, 24 KB).
 void mp_008B03(void) {
+  if(rt_strokesEnhanced()) rt_noteEnhanced();  // same result, but no time passes
   runOriginal(0x008B03, rt_strokesEnhanced());
 }

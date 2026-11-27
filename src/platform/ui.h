@@ -9,7 +9,8 @@
 // five slots and loaded back exactly, like an emulator's). The rest of the strips belongs to
 // the game: touches there reach the picture edge.
 //
-// Keys: ZL or ZR = undo, C-stick or Circle Pad = look
+// Keys: ZL or ZR = undo (also the right button: the game's hidden
+// right-click mode is on, see rt_setRightClickMode), C-stick or Circle Pad = look
 // around in the magnified view, START = menu (save slots, settings, about,
 // quit), B = back in menus.
 //

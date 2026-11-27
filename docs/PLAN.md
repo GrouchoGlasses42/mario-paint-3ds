@@ -71,6 +71,17 @@ colour index, $1992 eraser. Gnat Attack (screen 7) pauses with $0112 = $0127
 mouse motion, so touches also write it there (otherwise EXIT was unreachable). (An earlier version had more side buttons that
 clicked the game's icons; removed at the user's request.)
 
+**Right-click mode.** The game has a hidden mode ($099F, switched on by
+clicking both buttons at a certain line of the title-screen credits) in which
+the right button is a shortcut: undo on the canvas ($00:9760 copies the undo
+buffer back), remove the last note in the music composer ($00:F0A4), and the
+equivalents on other screens (not in Gnat Attack). The "Right Click Patch"
+ROM hack (romhacking.net 6509) sets the flag at power-on; the port sets it
+before every frame instead (`rt_setRightClickMode`), so the ROM, its CRC32
+and the generated code stay the same, and watching the credits (which clear
+the flag) does not switch it off. On by default on the 3DS and in desktop
+`--ui` (`MP_RIGHT_CLICK=0` turns it off there).
+
 **Connected strokes.** The original stamps the brush once per frame, so a fast
 stroke leaves dots. The game has an unused connected-stroke mode (flag $09D4,
 read at $00:9C2F, only ever cleared): each frame it draws a line from the
@@ -103,6 +114,8 @@ over the slow parts:
   holds back a touch that comes one frame after a lift.
 
 Regression script: `tests/scripts/ui_stroke_switch.txt` (desktop `--ui`).
+Validation does not compare calls in which a stroke enhancement ran
+(`rt_noteEnhanced`): they differ from the ROM routine on purpose.
 Desktop: `--strokes=`.
 
 ## Correctness

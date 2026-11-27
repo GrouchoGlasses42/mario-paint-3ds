@@ -1,0 +1,34 @@
+# Desktop --ui: the game's right-click mode (on by default; MP_RIGHT_CLICK=0 off).
+#   mp --headless --ui --script=tests/scripts/ui_right_click.txt rom
+# Places notes in the music composer, then right-clicks (hold a + tap): the
+# last note placed is removed (with the mode off, nothing is removed).
+# Music composer with touch input: open it, pick a note stamp, tap notes on the staff.
+wait 760
+move 92 158
+until 880
+click
+until 1750
+move 236 210
+click
+wait 60
+move 103 210
+click
+wait 180
+tap 30 12
+tap 70 60
+tap 90 70
+tap 110 80
+tap 70 60
+wait 20
+tap 110 60
+wait 20
+tap 150 60
+wait 20
+tap 190 60
+wait 60
+shot four
+hold a
+tap 110 60
+hold none
+wait 60
+shot right_on_2nd
