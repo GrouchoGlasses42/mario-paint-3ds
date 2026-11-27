@@ -12,6 +12,7 @@
 // Controls: stylus = cursor + left button; L or R held while touching = right
 // button; START + SELECT = save and quit.
 #include <3ds.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,19 @@
 #define AUDIO_RATE 32000
 #define AUDIO_BUFS 4
 #define AUDIO_FRAME 536  // max samples per 3DS frame (32000 / 59.83 = 534.9 on average)
+
+// Log file (overwritten each launch): startup steps and a status line per
+// second, so problems can be reported even when the screen is unreadable.
+static FILE* logFile;
+static void logf_(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void logf_(const char* fmt, ...) {
+  if(!logFile) return;
+  va_list ap;
+  va_start(ap, fmt);
+  vfprintf(logFile, fmt, ap);
+  va_end(ap);
+  fflush(logFile);
+}
 
 static uint8_t* readFile(const char* path, int* size) {
   FILE* f = fopen(path, "rb");
@@ -164,6 +178,8 @@ int main(int argc, char** argv) {
 
   mkdir("sdmc:/3ds", 0777);
   mkdir(DIR_PATH, 0777);
+  logFile = fopen(DIR_PATH "/log.txt", "w");
+  logf_("start\n");
   int romSize = 0;
   uint8_t* rom = readFile(DIR_PATH "/rom.sfc", &romSize);
   if(!rom) rom = readFile(DIR_PATH "/Mario Paint (Japan, USA).sfc", &romSize);
@@ -174,7 +190,9 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  logf_("rom %d bytes\n", romSize);
   Runtime* rt = rt_create(rom, romSize, true);
+  logf_("runtime %p\n", (void*) rt);
   rt_applySettings(rt);
   int sramSize;
   uint8_t* sram = readFile(SRAM_PATH, &sramSize);
@@ -182,6 +200,7 @@ int main(int argc, char** argv) {
   uint32_t savedHash = sramHash(rt->snes);
 
   audioInit();
+  logf_("audio %d\n", audioOk);
   clearBottom();
   printf("Generated routines: %d\n", g_numGenFuncs);
   printf("Stylus: cursor + left button\nL/R + stylus: right button\nSTART+SELECT: save and quit\n\n");
@@ -211,6 +230,7 @@ int main(int argc, char** argv) {
     // control of it (some screens move or reuse the cursor variables).
     rt_setInput(rt, touching ? cx : 0, touching ? cy : 0, touching, touching && !right, right, 0);
 
+    if(frames == 0 && drawn == 0 && busyTicks == 0) logf_("frame\n");
     u64 t0 = svcGetSystemTick();
     ppu_skipRender = skipNext;
     rt_runFrame(rt);
@@ -233,8 +253,9 @@ int main(int argc, char** argv) {
     u64 now = svcGetSystemTick();
     if(now - lastReport >= SYSCLOCK_ARM11) {
       double secs = (double) (now - lastReport) / SYSCLOCK_ARM11;
-      printf("\x1b[12;0H%5.1f game fps, %5.1f drawn, %5.1f ms/frame   \n", frames / secs, drawn / secs,
-             (double) busyTicks / frames * 1000.0 / SYSCLOCK_ARM11);
+      double ms = (double) busyTicks / frames * 1000.0 / SYSCLOCK_ARM11;
+      printf("\x1b[12;0H%5.1f game fps, %5.1f drawn, %5.1f ms/frame   \n", frames / secs, drawn / secs, ms);
+      logf_("%.1f fps, %.1f drawn, %.1f ms\n", frames / secs, drawn / secs, ms);
       frames = 0;
       drawn = 0;
       busyTicks = 0;
@@ -244,6 +265,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  logf_("exit\n");
   saveSram(rt->snes);
   audioExit();
   rt_destroy(rt);

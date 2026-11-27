@@ -95,6 +95,8 @@ the 3dsx, a CIA built with `gen/` is for personal use only.
 
 Controls: stylus = cursor and left button; hold L or R while touching = right
 button; START + SELECT = save and quit. The top screen shows fps and frame time.
+Each launch writes `sdmc:/3ds/mariopaint/log.txt` (startup steps, then fps
+once per second): include it when reporting a problem.
 
 ## Porting a routine by hand
 

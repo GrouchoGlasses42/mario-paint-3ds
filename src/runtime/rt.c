@@ -105,27 +105,103 @@ void rt_busWrite(uint32_t ea, uint8_t v) {
 // point, so it runs on its own thread and hands control back to the frontend
 // at every vblank start (the same point snes_runFrame stops at).
 
+// The handoff is a ping-pong between two latched events, so neither side can
+// miss a wakeup. On the 3DS it uses libctru's own primitives and keeps the
+// game thread on the main thread's core and priority.
+#ifdef __3DS__
+#include <3ds.h>
+typedef struct GameThread {
+  Thread thread;
+  LightEvent toGame, toFront;
+  bool quit;
+  Runtime* rt;
+} GameThread;
+
+static void handoffInit(GameThread* t) {
+  LightEvent_Init(&t->toGame, RESET_ONESHOT);
+  LightEvent_Init(&t->toFront, RESET_ONESHOT);
+}
+static void handoffWaitGame(GameThread* t) { LightEvent_Wait(&t->toGame); }
+static void handoffToGame(GameThread* t) {  // frontend: run the game until it yields
+  LightEvent_Signal(&t->toGame);
+  LightEvent_Wait(&t->toFront);
+}
+static void handoffToFront(GameThread* t) {  // game: hand the frame back, wait for the next
+  LightEvent_Signal(&t->toFront);
+  LightEvent_Wait(&t->toGame);
+}
+static void gameThreadEntry(void* arg);
+static void handoffStart(GameThread* t) {
+  s32 prio = 0x30;
+  svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+  // generated code nests deeply: 1 MB of stack
+  t->thread = threadCreate(gameThreadEntry, t, 1024 * 1024, prio, -2, false);
+}
+static void handoffExitThread(void) { threadExit(0); }
+static void handoffQuit(GameThread* t) {
+  t->quit = true;
+  LightEvent_Signal(&t->toGame);
+  threadJoin(t->thread, U64_MAX);
+  threadFree(t->thread);
+}
+#else
 typedef struct GameThread {
   pthread_t thread;
   pthread_mutex_t mu;
   pthread_cond_t cv;
-  int turn;  // 0 = frontend runs, 1 = game runs
+  bool toGame, toFront;  // latched events, consumed by the waiter
   bool quit;
   Runtime* rt;
 } GameThread;
+
+static void handoffInit(GameThread* t) {
+  pthread_mutex_init(&t->mu, NULL);
+  pthread_cond_init(&t->cv, NULL);
+}
+static void waitEvent(GameThread* t, bool* ev) {
+  while(!*ev) pthread_cond_wait(&t->cv, &t->mu);
+  *ev = false;
+}
+static void handoffWaitGame(GameThread* t) {
+  pthread_mutex_lock(&t->mu);
+  waitEvent(t, &t->toGame);
+  pthread_mutex_unlock(&t->mu);
+}
+static void signalAndWait(GameThread* t, bool* signal, bool* wait) {
+  pthread_mutex_lock(&t->mu);
+  *signal = true;
+  pthread_cond_broadcast(&t->cv);
+  waitEvent(t, wait);
+  pthread_mutex_unlock(&t->mu);
+}
+static void handoffToGame(GameThread* t) { signalAndWait(t, &t->toGame, &t->toFront); }
+static void handoffToFront(GameThread* t) { signalAndWait(t, &t->toFront, &t->toGame); }
+static void* gameThreadMain(void* arg);
+static void handoffStart(GameThread* t) {
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 1024 * 1024);  // generated code nests deeply
+  pthread_create(&t->thread, &attr, gameThreadMain, t);
+  pthread_attr_destroy(&attr);
+}
+static void handoffExitThread(void) { pthread_exit(NULL); }
+static void handoffQuit(GameThread* t) {
+  pthread_mutex_lock(&t->mu);
+  t->quit = true;
+  t->toGame = true;
+  pthread_cond_broadcast(&t->cv);
+  pthread_mutex_unlock(&t->mu);
+  pthread_join(t->thread, NULL);
+}
+#endif
 
 static void yieldToFrontend(Runtime* rt) {
   GameThread* t = rt->thread;
   rt->yields++;
   rt_flush();
   snes_catchup(rt->snes);
-  pthread_mutex_lock(&t->mu);
-  t->turn = 0;
-  pthread_cond_broadcast(&t->cv);
-  while(t->turn != 1) pthread_cond_wait(&t->cv, &t->mu);
-  bool quit = t->quit;
-  pthread_mutex_unlock(&t->mu);
-  if(quit) pthread_exit(NULL);
+  handoffToFront(t);
+  if(t->quit) handoffExitThread();
   g_rt = rt;
   g_snes = rt->snes;
 }
@@ -143,12 +219,9 @@ void rt_frameCheck(void) {
   }
 }
 
-static void* gameThreadMain(void* arg) {
-  GameThread* t = arg;
-  pthread_mutex_lock(&t->mu);
-  while(t->turn != 1) pthread_cond_wait(&t->cv, &t->mu);
-  pthread_mutex_unlock(&t->mu);
-  if(t->quit) return NULL;
+static void gameThreadRun(GameThread* t) {
+  handoffWaitGame(t);
+  if(t->quit) return;
   g_rt = t->rt;
   g_snes = t->rt->snes;
   for(;;) {
@@ -156,8 +229,16 @@ static void* gameThreadMain(void* arg) {
     countInterp(g_snes->cpu);
     cpu_runOpcode(g_snes->cpu);
   }
+}
+
+#ifdef __3DS__
+static void gameThreadEntry(void* arg) { gameThreadRun(arg); }
+#else
+static void* gameThreadMain(void* arg) {
+  gameThreadRun(arg);
   return NULL;
 }
+#endif
 
 void rt_runFrame(Runtime* rt) {
   if(!rt->thread) {
@@ -170,12 +251,7 @@ void rt_runFrame(Runtime* rt) {
     g_rt = prevRt;
     return;
   }
-  GameThread* t = rt->thread;
-  pthread_mutex_lock(&t->mu);
-  t->turn = 1;
-  pthread_cond_broadcast(&t->cv);
-  while(t->turn != 0) pthread_cond_wait(&t->cv, &t->mu);
-  pthread_mutex_unlock(&t->mu);
+  handoffToGame(rt->thread);
 }
 
 // ---------------------------------------------------------------------------
@@ -715,14 +791,9 @@ Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
     rt->romSize = romSize;
     GameThread* t = calloc(1, sizeof(GameThread));
     t->rt = rt;
-    pthread_mutex_init(&t->mu, NULL);
-    pthread_cond_init(&t->cv, NULL);
+    handoffInit(t);
     rt->thread = t;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 1024 * 1024);  // generated code nests deeply
-    pthread_create(&t->thread, &attr, gameThreadMain, t);
-    pthread_attr_destroy(&attr);
+    handoffStart(t);
   }
   return rt;
 }
@@ -730,12 +801,7 @@ Runtime* rt_create(const uint8_t* rom, int romSize, bool hooks) {
 void rt_destroy(Runtime* rt) {
   if(rt->thread) {
     GameThread* t = rt->thread;
-    pthread_mutex_lock(&t->mu);
-    t->quit = true;
-    t->turn = 1;
-    pthread_cond_broadcast(&t->cv);
-    pthread_mutex_unlock(&t->mu);
-    pthread_join(t->thread, NULL);
+    handoffQuit(t);
     free(t);
   }
   snes_free(rt->snes);
