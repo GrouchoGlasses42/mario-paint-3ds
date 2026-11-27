@@ -97,6 +97,8 @@ typedef struct Ui {
 } Ui;
 
 void ui_init(Ui* ui, Settings* settings);
+// The About screen's lines (`platform` is appended to the title line).
+void ui_fillAbout(Ui* ui, const char* platform, uint32_t romCrc, int routines, const char* built);
 // One frame: route the stylus and keys to the buttons, menus or the game, and
 // feed the game its input for this frame (rt_setInput). `frame` is the newest
 // picture (3DS bottom layout, see render.h); may be NULL.

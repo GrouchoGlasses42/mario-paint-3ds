@@ -536,15 +536,7 @@ int main(int argc, char** argv) {
   ui.save = requestSave;
   ui.saveCtx = &ui;
   ui.onOpenSlots = openSlots;
-  snprintf(ui.about[0], 40, "MARIO PAINT 3DS  VERSION %s", MP_VERSION);
-  snprintf(ui.about[1], 40, "NATIVE PORT OF MARIO PAINT (SNES)");
-  snprintf(ui.about[3], 40, "HARDWARE: LAKESNES BY ANGELO_WF (MIT)");
-  snprintf(ui.about[4], 40, "MP3: SHINE ENCODER (LGPL)");
-  snprintf(ui.about[5], 40, "REFERENCE: MARIO PAINT DISASSEMBLY");
-  snprintf(ui.about[6], 40, "  BY YOSHIFANATIC1");
-  snprintf(ui.about[8], 40, "ROM CRC32 %08lX", (unsigned long) crc);
-  snprintf(ui.about[9], 40, "NATIVE ROUTINES %d", g_numGenFuncs);
-  snprintf(ui.about[10], 40, "BUILT %s", __DATE__);
+  ui_fillAbout(&ui, "", crc, g_numGenFuncs, __DATE__);
   const uint16_t* cur = NULL;  // newest picture (render thread layout), for the interface
   char status[48];
   snprintf(status, sizeof(status), audioOk ? "STARTING" : "NO SOUND: NEED DSPFIRM.CDC");

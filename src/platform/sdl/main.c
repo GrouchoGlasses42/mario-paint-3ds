@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
     g_ui.save = uiSave;
     g_ui.saveCtx = &o;
     g_ui.onOpenSlots = uiOpenSlots;
-    snprintf(g_ui.about[0], sizeof(g_ui.about[0]), "MARIO PAINT 3DS %s (DESKTOP)", MP_VERSION);
+    ui_fillAbout(&g_ui, " (DESKTOP)", store_crc32(rom, romSize), g_numGenFuncs, __DATE__);
     g_uiRt = main_;
   }
   const char* strokes = o.strokes ? o.strokes : o.touch ? "connected" : "original";

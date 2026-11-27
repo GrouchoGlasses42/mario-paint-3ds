@@ -3,7 +3,7 @@
 #include <string.h>
 
 #include "ui.h"
-#include "font5x7.h"
+#include "font.h"
 
 // --- game knowledge (found with memory dumps, see docs/PLAN.md) -------------
 #define G_SCREEN 0x00AA   // word: 0 canvas with the main tool bar, 1 shapes bar, 7 Gnat Attack, 11 composer
@@ -382,19 +382,49 @@ static void frameRect(uint16_t* fb, int w, int x, int y, int rw, int rh, uint16_
   fillRect(fb, w, x + rw - 1, y, 1, rh, c);
 }
 
-static void drawChar(uint16_t* fb, int w, int x, int y, char ch, uint16_t c, int s) {
-  if(ch >= 'a' && ch <= 'z') ch -= 32;
-  if(ch < 32 || ch > 95) return;
-  const uint8_t* g = font5x7[ch - 32];
-  for(int r = 0; r < 7; r++)
-    for(int b = 0; b < 5; b++)
-      if(g[r] & (0x10 >> b)) fillRect(fb, w, x + b * s, y + r * s, s, s, c);
+void ui_fillAbout(Ui* ui, const char* platform, uint32_t romCrc, int routines, const char* built) {
+  memset(ui->about, 0, sizeof(ui->about));
+  snprintf(ui->about[0], 40, "MARIO PAINT 3DS  VERSION %s%s", MP_VERSION, platform);
+  snprintf(ui->about[1], 40, "NATIVE PORT OF MARIO PAINT (SNES)");
+  snprintf(ui->about[3], 40, "HARDWARE: LAKESNES BY ANGELO_WF (MIT)");
+  snprintf(ui->about[4], 40, "MP3: SHINE ENCODER (LGPL)");
+  snprintf(ui->about[5], 40, "FONT: %s", FONT_CREDIT);
+  snprintf(ui->about[6], 40, "REFERENCE: MARIO PAINT DISASSEMBLY");
+  snprintf(ui->about[7], 40, "  BY YOSHIFANATIC1");
+  snprintf(ui->about[9], 40, "ROM CRC32 %08lX", (unsigned long) romCrc);
+  snprintf(ui->about[10], 40, "NATIVE ROUTINES %d", routines);
+  snprintf(ui->about[11], 40, "BUILT %s", built);
 }
 
-static int textWidth(const char* t, int s) { return (int) strlen(t) * 6 * s - s; }
+// Text: a 5x7-style pixel font (font.h, tools/make_font.py), drawn at 1x
+// (s = 1) or 2x (s = 2). y is the top of the capitals; the interface writes
+// in capitals.
+static int glyphIndex(char ch) {
+  if(ch >= 'a' && ch <= 'z') ch -= 32;
+  return ch < 32 || ch > 126 ? -1 : ch - 32;
+}
+
+static int drawChar(uint16_t* fb, int w, int x, int y, char ch, uint16_t c, int s) {
+  int i = glyphIndex(ch);
+  if(i < 0) return 0;
+  int top = y - FONT_CAPTOP * s;
+  for(int r = 0; r < FONT_ROWS; r++)
+    for(unsigned bits = fontRows[i][r], b = 0; bits; bits >>= 1, b++)
+      if(bits & 1) fillRect(fb, w, x + b * s, top + r * s, s, s, c);
+  return fontAdv[i] * s;
+}
+
+static int textWidth(const char* t, int s) {
+  int n = 0;
+  for(; *t; t++) {
+    int i = glyphIndex(*t);
+    if(i >= 0) n += fontAdv[i] * s;
+  }
+  return n ? n - s : 0;  // no gap after the last letter
+}
 
 static void drawText(uint16_t* fb, int w, int x, int y, const char* t, uint16_t c, int s) {
-  for(; *t; t++, x += 6 * s) drawChar(fb, w, x, y, *t, c, s);
+  for(; *t; t++) x += drawChar(fb, w, x, y, *t, c, s);
 }
 
 static void drawTextCentred(uint16_t* fb, int w, int cx, int y, const char* t, uint16_t c, int s) {

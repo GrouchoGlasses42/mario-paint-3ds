@@ -283,6 +283,8 @@ tools/build_disasm.sh "Mario Paint (Japan, USA).sfc"   # the result must be OK (
   `src/third_party/shine` without changes, with its license. The 3DS build
   links it statically. The source code of shine and of this port is in this
   repository. Thus, you can build the port again with a changed shine.
+- **Font:** [monogram](https://datagoblin.itch.io/monogram) by datagoblin
+  (CC0), in `src/platform/font.h`, made with `tools/make_font.py`.
 - **Logo:** `res/3ds/logo.png`, the Japanese *Mario Paint* logo, from
   [Logopedia](https://logos.fandom.com/wiki/Mario_Paint)
   ([image](https://static.wikia.nocookie.net/logopedia/images/3/30/MarioPaintJapan.png)).
@@ -304,6 +306,7 @@ These files have their own licenses. The 0BSD license does not apply to them:
 |---|---|
 | `src/snes/` (LakeSnes) | MIT, refer to `src/snes/LICENSE-LakeSnes.txt`. Keep this notice with these files and with builds that contain them. |
 | `src/third_party/shine/` (shine) | GNU LGPL v2, refer to `src/third_party/shine/COPYING`. If you distribute a build, also supply the shine source code (or a link to it), and let users link the build again with a changed shine. |
+| `src/platform/font.h` (monogram) | CC0 (public domain), refer to `src/platform/LICENSE-monogram.txt`. |
 | `res/3ds/logo.png`, `docs/images/title.png` | *Mario Paint* artwork. Not covered by a license from this project. |
 
 The 0BSD license also does not apply to the ROM, or to files that you make
