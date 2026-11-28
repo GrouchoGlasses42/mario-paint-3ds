@@ -8,7 +8,8 @@
 # yourself, do not share them.
 #
 # Needs: git, cmake, python3, a C/C++ compiler, make, and devkitPro with the
-# 3ds-dev package (https://devkitpro.org/wiki/Getting_Started). SDL2 is not
+# 3ds-dev package (https://devkitpro.org/wiki/Getting_Started). On Windows, run
+# it in devkitPro's MSYS2 (makerom and bannertool are downloaded). SDL2 is not
 # needed. Optional: res/3ds/local/logo.png replaces res/3ds/logo.png for the home-menu banner (see
 # README), and ICON=NAME for the icon (undodog, heart, star, mushroom, flower,
 # gameboy, dog, cat, plane, car, paintball, glove).
@@ -18,6 +19,9 @@ cd "$ROOT"
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 export DEVKITARM=${DEVKITARM:-$DEVKITPRO/devkitARM}
 JOBS=$( (sysctl -n hw.ncpu || nproc || echo 4) 2>/dev/null | head -1)
+# Windows (devkitPro's MSYS2): makerom and bannertool come as official
+# prebuilt .exe files (their source builds need a MinGW cross compiler)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; *) WINDOWS=0 ;; esac
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -34,7 +38,9 @@ ROM_IN=$1
 step "Checking tools"
 for t in git cmake python3 make; do command -v $t >/dev/null || fail "$t is not installed"; done
 command -v cc >/dev/null || command -v gcc >/dev/null || command -v clang >/dev/null || fail "no C compiler (install Xcode command line tools / build-essential)"
-command -v c++ >/dev/null || command -v g++ >/dev/null || command -v clang++ >/dev/null || fail "no C++ compiler (needed for makerom/bannertool)"
+if [[ $WINDOWS == 0 ]]; then
+  command -v c++ >/dev/null || command -v g++ >/dev/null || command -v clang++ >/dev/null || fail "no C++ compiler (needed for makerom/bannertool)"
+fi
 [[ -x "$DEVKITARM/bin/arm-none-eabi-gcc" ]] || fail "devkitARM not found in $DEVKITARM (install devkitPro with the 3ds-dev package)"
 [[ -f "$DEVKITPRO/libctru/include/3ds.h" ]] || fail "libctru not found (install the 3ds-dev package: dkp-pacman -S 3ds-dev)"
 [[ -x "$DEVKITPRO/tools/bin/smdhtool" ]] || fail "devkitPro tools not found (install the 3ds-dev package)"
@@ -74,8 +80,32 @@ step "Home-menu art from your ROM"
 python3 -I "$ROOT/tools/make_rom_assets.py" --icon "${ICON:-undodog}" "$ROM"
 
 step "makerom and bannertool"
+# fetch_exe URL SHA256 MEMBER DEST: download a release zip, check it, extract one file
+fetch_exe() {
+  [[ -x "$4" ]] && return 0
+  mkdir -p "$(dirname "$4")"
+  python3 -I - "$@" <<'EOF' >>"$LOG" 2>&1 || { tail -5 "$LOG" >&2; fail "could not download $(basename "$4") from $1"; }
+import hashlib, io, os, sys, urllib.request, zipfile
+url, sha, member, dest = sys.argv[1:5]
+data = urllib.request.urlopen(url, timeout=60).read()
+if hashlib.sha256(data).hexdigest() != sha:
+    sys.exit(f"checksum mismatch for {url}")
+with zipfile.ZipFile(io.BytesIO(data)) as z, open(dest, "wb") as f:
+    f.write(z.read(member))
+os.chmod(dest, 0o755)
+print("downloaded", dest)
+EOF
+}
 MAKEROM=$(command -v makerom || true)
 BANNERTOOL=$(command -v bannertool || true)
+if [[ $WINDOWS == 1 ]]; then
+  [[ -n "$MAKEROM" ]] || { MAKEROM="$ROOT/.tools/win/makerom.exe"
+    fetch_exe https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-win_x86_64.zip \
+      88df4455e60556374e202d507f54ee03fac7493ec9554ab853157524b6d69db0 makerom.exe "$MAKEROM"; }
+  [[ -n "$BANNERTOOL" ]] || { BANNERTOOL="$ROOT/.tools/win/bannertool.exe"
+    fetch_exe https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-windows.zip \
+      d0f277bd875e2ad411844378155d27afe124780fcccbd81d9a594e886e2dd3c4 bannertool-1.2.3-windows/bannertool.exe "$BANNERTOOL"; }
+fi
 if [[ -z "$MAKEROM" ]]; then
   MAKEROM="$ROOT/.tools/Project_CTR/makerom/bin/makerom"
   if [[ ! -x "$MAKEROM" ]]; then
@@ -94,7 +124,7 @@ if [[ -z "$BANNERTOOL" ]]; then
     quiet cmake --build "$ROOT/.tools/3ds-bannertool/build" -j "$JOBS"
   fi
 fi
-[[ -x "$MAKEROM" && -x "$BANNERTOOL" ]] || fail "could not build makerom/bannertool"
+[[ -x "$MAKEROM" && -x "$BANNERTOOL" ]] || fail "could not get makerom/bannertool"
 echo "ok"
 
 step "Building the 3DS port"
