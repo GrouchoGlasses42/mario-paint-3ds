@@ -1,0 +1,32 @@
+# Desktop --ui: the fill tool's animation (the paint spreads up and down over
+# a few seconds). Picks orange and the fill tool, then touches the canvas
+# straight from the tool bar, as the stylus does. Without the settle frame
+# (ui.c TOUCH_SETTLE) the canvas border turns black and nothing is drawn for
+# about 15 seconds.
+#   mp --headless --ui --script=tests/scripts/ui_fill.txt rom
+wait 760
+move 92 158
+until 880
+click
+until 1750
+tap 40 13
+wait 10
+tap 160 210
+wait 20
+touch 128 100
+wait 3
+press
+wait 6
+release
+wait 40
+shot fill_01
+wait 40
+shot fill_02
+wait 40
+shot fill_03
+wait 40
+shot fill_04
+wait 40
+shot fill_05
+wait 40
+shot fill_06

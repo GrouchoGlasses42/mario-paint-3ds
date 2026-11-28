@@ -24,6 +24,9 @@
 #define G_PAUSE_PTR_X 0x1000C  // $7F:000C, word
 #define G_PAUSE_PTR_Y 0x1000E
 // bottom tool bar: undo icons (y = 210)
+#ifndef TOUCH_SETTLE
+#define TOUCH_SETTLE 1  // frames a new touch waits, cursor placed, before pressing
+#endif
 #define ICON_Y 210
 #define UNDO_X_MAIN 216
 #define UNDO_X_SHAPES 231
@@ -338,7 +341,14 @@ void ui_frame(Ui* ui, Runtime* rt, const UiInput* in, const uint16_t* frame) {
     return;
   }
   if(ui->region == R_GAME) {
+    // A new touch: the cursor jumps there with the button still up for
+    // TOUCH_SETTLE frames, then presses. Pressing on the jump frame skips the
+    // game's per-frame cursor bookkeeping (leaving the tool bar for the canvas
+    // and so on), and e.g. the fill tool then runs without its animation.
+    if(ui->liftFrames) ui->settleFrames = TOUCH_SETTLE;
     ui->liftFrames = 0;
+    bool press = ui->settleFrames == 0;
+    if(ui->settleFrames) ui->settleFrames--;
     bool right = in->keys & UI_KEY_RIGHT;
     int gx = in->x - UI_GAME_X, gy = in->y - UI_GAME_Y;
     gx = gx < 0 ? 0 : gx > 255 ? 255 : gx;
@@ -348,7 +358,7 @@ void ui_frame(Ui* ui, Runtime* rt, const UiInput* in, const uint16_t* frame) {
       r[G_PAUSE_PTR_X] = gx; r[G_PAUSE_PTR_X + 1] = 0;
       r[G_PAUSE_PTR_Y] = gy; r[G_PAUSE_PTR_Y + 1] = 0;
     }
-    rt_setInput(rt, gx, gy, true, !right, right, 0);
+    rt_setInput(rt, gx, gy, true, press && !right, press && right, 0);
     ui->cursorX = gx;
     ui->cursorY = gy;
     return;

@@ -113,7 +113,14 @@ over the slow parts:
   seen and the next touch would be joined to the last stroke: the interface
   holds back a touch that comes one frame after a lift.
 
-Regression script: `tests/scripts/ui_stroke_switch.txt` (desktop `--ui`).
+- A new touch places the cursor with the button up for one frame
+  (`TOUCH_SETTLE`), then presses. Pressing on the frame the cursor jumps
+  (for example from the tool bar straight onto the canvas) skips the game's
+  per-frame cursor bookkeeping: the fill tool then ran without its animation
+  (the border went black and the fill appeared at once about 15 seconds
+  later). With the SNES Mouse the cursor always travels there first.
+
+Regression script: `tests/scripts/ui_stroke_switch.txt`, `ui_fill.txt` (desktop `--ui`).
 Validation does not compare calls in which a stroke enhancement ran
 (`rt_noteEnhanced`): they differ from the ROM routine on purpose.
 Desktop: `--strokes=`.

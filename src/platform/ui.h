@@ -70,6 +70,7 @@ typedef struct Ui {
   bool toolBar;        // the game's main tool bar is on screen
   int cursorX, cursorY;
   int liftFrames;      // frames the stylus has been off the game since the last touch there
+  int settleFrames;    // a new touch: frames left before the button is pressed
   int panX, panY;      // C-stick offset of the magnified view
   int zoom;
   // SAVE: called with the newest picture (3DS bottom layout); the frontend
